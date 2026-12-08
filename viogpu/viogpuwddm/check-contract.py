@@ -8996,7 +8996,7 @@ def check_wddm_paging_transaction_gate() -> None:
             "m_NativeFences[m_NativeFenceHead].State==VioGpuNativeFenceRetired",
             "InterlockedExchange(&m_NativeCompletedFence,static_cast<LONG>(completedFence));",
             "KeReleaseSpinLock(&m_NativeFenceLock,oldIrql);",
-            "NotifyNativeCompletedFence(completedFence,0,0,FALSE)",
+            "NotifyNativeCompletedFence(completedFence,0,0,FALSE,fenceEpoch)",
         ),
         "the Dxgk DPC must retire software fences and publish only the contiguous completed prefix",
     )
@@ -9005,8 +9005,8 @@ def check_wddm_paging_transaction_gate() -> None:
     require_order(
         system_submission,
         (
-            "RetireNativeSubmissionFence(fenceId,&completedFence)",
-            "NotifyNativeCompletedFence(completedFence,nodeOrdinal,engineOrdinal,TRUE)",
+            "RetireNativeSubmissionFence(fenceId,&completedFence,&fenceEpoch)",
+            "NotifyNativeCompletedFence(completedFence,nodeOrdinal,engineOrdinal,TRUE,fenceEpoch)",
         ),
         "queued system completion must retire its pre-recorded fence without using the generic fault path",
     )
@@ -9015,7 +9015,7 @@ def check_wddm_paging_transaction_gate() -> None:
     for fragment in (
         "notify.InterruptType=DXGK_INTERRUPT_DMA_COMPLETED;",
         "notify.DmaCompleted.SubmissionFenceId=completedFence;",
-        "NotifyNativeSchedulerInterrupt(&notify,queueDpc)",
+        "NotifyNativeSchedulerInterrupt(&notify,queueDpc,fenceEpoch)",
         "RequestHardwareResetAtAnyIrql();",
     ):
         if fragment not in completed_fence:

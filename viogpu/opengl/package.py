@@ -12,6 +12,7 @@ import subprocess
 MESA_COMMIT = "3e50dd4ba4f941fcb4ddeb91d0cbd688cabfdb4a"
 MESA_RUN = 34757244563
 MACHINES = {"arm64": 0xAA64, "x64": 0x8664, "x86": 0x14C}
+PROVIDERS = {"fd": "freedreno-wddm", "zink": "zink"}
 DLL_STEMS = ("viogpu_gl", "viogpu_egl", "viogpu_gles1", "viogpu_gles2",
              "viogpu_gl_vk", "viogpu_gl_loader")
 GENERIC_PRIVATE = {"libgallium_wgl.dll", "libegl.dll", "libglesv1_cm.dll",
@@ -23,6 +24,71 @@ def digest(path):
 
 def dlls(arch):
     return tuple(f"{stem}_{arch}.dll" for stem in DLL_STEMS)
+
+def provider_dll(provider, arch):
+    return f"opengl_{provider}{'' if arch == 'arm64' else '_' + arch}.dll"
+
+def pe_export_data(path, symbol):
+    """Read the actual exported identity array; a filename/manifest cannot identify a renderer."""
+    data = path.read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3c)[0]
+    sections = struct.unpack_from("<H", data, pe + 6)[0]
+    optional_size = struct.unpack_from("<H", data, pe + 20)[0]
+    optional = pe + 24
+    directories = optional + (112 if struct.unpack_from("<H", data, optional)[0] == 0x20B else 96)
+    table = optional + optional_size
+    def offset(rva):
+        for index in range(sections):
+            size, address, raw_size, raw = struct.unpack_from("<IIII", data, table + index * 40 + 8)
+            if address <= rva < address + min(size, raw_size):
+                return raw + rva - address
+        raise ValueError(f"Export data outside file-backed section: {path} {rva:x}")
+    def string(rva):
+        at = offset(rva)
+        end = data.index(0, at, min(len(data), at + 128))
+        return data[at:end].decode("ascii")
+    export_rva, export_size = struct.unpack_from("<II", data, directories)
+    directory = offset(export_rva)
+    count = struct.unpack_from("<I", data, directory + 24)[0]
+    functions, names, ordinals = struct.unpack_from("<III", data, directory + 28)
+    for index in range(count):
+        if string(struct.unpack_from("<I", data, offset(names) + index * 4)[0]) != symbol:
+            continue
+        ordinal = struct.unpack_from("<H", data, offset(ordinals) + index * 2)[0]
+        rva = struct.unpack_from("<I", data, offset(functions) + ordinal * 4)[0]
+        assert not export_rva <= rva < export_rva + export_size, (path, "forwarded provider identity")
+        return string(rva)
+    raise ValueError(f"Missing provider identity export: {path}")
+
+def verify_providers(root, expected_mesa=None):
+    metadata = json.loads((root / "providers.json").read_text(encoding="utf-8-sig"))
+    assert metadata.get("schema") == 1, "Wrong provider manifest schema"
+    mesa = metadata.get("mesa", "")
+    assert len(mesa) == 40 and all(c in "0123456789abcdef" for c in mesa), "Missing exact provider Mesa source"
+    assert expected_mesa is None or mesa == expected_mesa, "Provider Mesa source differs from requested run"
+    expected = {provider_dll(provider, arch) for provider in PROVIDERS for arch in MACHINES}
+    assert set(metadata.get("files", {})) == expected, "Both providers need all three architectures"
+    assert all(p.is_file() and not p.is_symlink() for p in root.iterdir()), "Provider input must be flat regular files"
+    assert {p.name for p in root.iterdir()} == expected | {"providers.json"}, "Unexpected provider input files"
+    for provider, backend in PROVIDERS.items():
+        for arch, machine in MACHINES.items():
+            name = provider_dll(provider, arch)
+            path = root / name
+            entry = metadata["files"][name]
+            assert entry.get("provider") == provider and entry.get("backend") == backend and entry.get("machine") == arch, (path, "wrong provider declaration")
+            assert digest(path) == entry.get("sha256"), (path, "provider hash mismatch")
+            exports = pe_exports(path, machine)
+            assert all(symbol in exports and exports[symbol] is None for symbol in EXPORTS[:19]), (path, "missing real ICD exports")
+            assert pe_export_data(path, "viogpuOpenGLProviderIdentity") == "droidvm-opengl:" + backend, (path, "provider identity mismatch")
+            imports = pe_imports(path)
+            assert not imports & GENERIC_PRIVATE, (path, "generic private dependency")
+            private = {value for value in imports if value.startswith(("viogpu_", "opengl_"))}
+            allowed = set(dlls(arch)) if provider == "zink" else set()
+            assert private <= allowed, (path, "wrong provider/architecture dependency", private)
+            if provider == "fd":
+                assert not any("vulkan" in value or "zink" in value for value in imports), (path, "Freedreno must use direct WDDM")
+    print("PASS real fd/zink provider identities, hashes, architecture and ICD/import contracts")
+    return metadata
 
 def pe_imports(path):
     """Read real import descriptors; filenames copied by staging are not proof."""
@@ -129,15 +195,28 @@ def verify_payload(root, arch):
     print(f"PASS {arch}: all {len(entries)} hashes, real private imports, PE machines, 19 GL ICD + 3 Vulkan ICD exports")
 
 def assemble(args):
+    providers = verify_providers(args.providers, args.provider_mesa) if args.providers else None
+    assert providers or args.opengl_provider == "opengl_zink.dll", "Freedreno needs a verified provider payload"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    identity = {"mesa_commit": MESA_COMMIT, "mesa_run": MESA_RUN, "files": {}}
+    identity = {"mesa_commit": MESA_COMMIT, "mesa_run": args.mesa_run, "files": {}}
     runtime = {"schema": 1, "family": "opengl", "sources": {
-        "mesa": MESA_COMMIT, "mesa_run": MESA_RUN,
+        "mesa": MESA_COMMIT, "mesa_run": args.mesa_run,
         "parent": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     }, "files": {}}
     def record(path, machine, role):
         runtime["files"][path.name] = {"sha256": digest(path), "machine": machine, "role": role}
+    if providers:
+        runtime["sources"]["provider_mesa"] = providers["mesa"]
+        runtime["sources"]["provider_manifest_sha256"] = digest(args.providers / "providers.json")
+        if args.provider_run is not None:
+            assert args.provider_run > 0, "Invalid provider source run"
+            runtime["sources"]["provider_mesa_run"] = args.provider_run
+        runtime["opengl_providers"] = {"default": args.opengl_provider, "backends": dict(PROVIDERS)}
+        for name, entry in providers["files"].items():
+            shutil.copy2(args.providers / name, output / name)
+            record(output / name, entry["machine"], "runtime")
+            runtime["files"][name].update(provider=entry["provider"], backend=entry["backend"])
     for arch, machine in MACHINES.items():
         source = args.payloads/f"opengl-zink-{arch}-candidate"
         verify_payload(source, arch)
@@ -155,7 +234,13 @@ def assemble(args):
         shutil.copy2(args.proxies/f"small-stack-probe-{arch}.exe", output/f"small-stack-probe-{arch}.exe")
         pe_exports(args.proxies/f"gles-probe-{arch}.exe", machine)
         shutil.copy2(args.proxies/f"gles-probe-{arch}.exe", output/f"gles-probe-{arch}.exe")
-        for stem in ("system-probe", "small-stack-probe", "gles-probe"):
+        probe_stems = ["system-probe", "small-stack-probe", "gles-probe"]
+        for stem in ("provider-selection-test", "dispatcher-fixture-test"):
+            if (args.proxies/f"{stem}-{arch}.exe").exists():
+                pe_exports(args.proxies/f"{stem}-{arch}.exe", machine)
+                shutil.copy2(args.proxies/f"{stem}-{arch}.exe", output/f"{stem}-{arch}.exe")
+                probe_stems.append(stem)
+        for stem in probe_stems:
             record(output/f"{stem}-{arch}.exe", arch, "probe")
     hybrid = args.proxies/"viogpuopengl.dll"
     exports = pe_exports(hybrid, MACHINES["arm64"])
@@ -180,11 +265,26 @@ def main():
     parser.add_argument("--payloads", type=Path)
     parser.add_argument("--proxies", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--mesa-run", type=int, default=MESA_RUN,
+                        help="Successful legacy producer run at the unchanged exact MESA_COMMIT; recorded in package provenance")
+    parser.add_argument("--providers", type=Path, help="Optional verified fd+zink canonical DLLs and providers.json; legacy pinned Zink input remains required")
+    parser.add_argument("--opengl-provider", choices=("opengl_zink.dll", "opengl_fd.dll"), default="opengl_zink.dll",
+                        help="Canonical default propagated into the main driver INF; requires --providers for Freedreno")
+    parser.add_argument("--provider-mesa", help="Expected exact supplemental provider Mesa source")
+    parser.add_argument("--provider-run", type=int, help="Successful supplemental provider producer run, recorded separately from the legacy source run")
+    parser.add_argument("--verify-providers-only", action="store_true")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
-    if args.verify_only:
+    if args.mesa_run <= 0:
+        parser.error("--mesa-run must be positive")
+    if args.verify_providers_only:
+        parser.error("--providers required") if args.providers is None else None
+        verify_providers(args.providers, args.provider_mesa)
+    elif args.verify_only:
         for arch in MACHINES:
             verify_payload(args.payloads/f"opengl-zink-{arch}-candidate", arch)
+        if args.providers:
+            verify_providers(args.providers, args.provider_mesa)
     else:
         assemble(args)
 

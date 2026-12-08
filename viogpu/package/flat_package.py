@@ -39,6 +39,33 @@ REGISTRATION = {
     "OpenCLDriverName": ("opencl", "viogpucl.dll", "arm64x", "0x00000000"),
     "OpenCLDriverNameWow": ("opencl", "viogpucl_x86.dll", "x86", "0x00000000"),
 }
+OPENGL_PROVIDERS = {"opengl_zink.dll": "zink", "opengl_fd.dll": "fd"}
+
+
+def check_opengl_providers(manifest, selected=None):
+    metadata = manifest.get("opengl_providers")
+    require(metadata is None or isinstance(metadata, dict), "Invalid OpenGL provider metadata")
+    selected = selected or (metadata or {}).get("default", "opengl_zink.dll")
+    require(isinstance(selected, str) and selected in OPENGL_PROVIDERS, "Unknown canonical OpenGL provider")
+    canonical = {f"opengl_{provider}{'' if arch == 'arm64' else '_' + arch}.dll": (provider, arch)
+                 for provider in ("fd", "zink") for arch in ARCHES}
+    if metadata is None:
+        require(not set(canonical).intersection(manifest["files"]),
+                "Canonical OpenGL DLLs require verified provider metadata")
+        require(selected == "opengl_zink.dll", "Freedreno selected without a real provider payload")
+        return selected
+    require(metadata.get("default") in OPENGL_PROVIDERS and
+            metadata.get("backends") == {"fd": "freedreno-wddm", "zink": "zink"},
+            "Wrong OpenGL provider backend metadata")
+    require(re.fullmatch(r"[a-f0-9]{40}", manifest["sources"].get("provider_mesa", "")),
+            "Missing exact OpenGL provider Mesa source")
+    for name, (provider, arch) in canonical.items():
+        entry = manifest["files"].get(name, {})
+        backend = "freedreno-wddm" if provider == "fd" else "zink"
+        require(entry.get("machine") == arch and entry.get("role") == "runtime" and
+                entry.get("provider") == provider and entry.get("backend") == backend,
+                f"Missing/wrong actual OpenGL provider: {name}")
+    return selected
 
 
 def require(condition, message):
@@ -146,6 +173,7 @@ def read_candidate_umds(root):
 
 
 def check_required(manifests):
+    check_opengl_providers(manifests["opengl"])
     require(manifests["opencl"].get("loader_probes") == LOADER_PROBES,
             "Missing/wrong public loader probe mapping")
     for arch, name in LOADER_PROBES.items():
@@ -196,7 +224,8 @@ def replace_directive(text, section, old, new):
     return text[:match.start("body")] + body + text[match.end("body"):]
 
 
-def compose_inf(text, files):
+def compose_inf(text, files, opengl_provider="opengl_zink.dll"):
+    require(opengl_provider in OPENGL_PROVIDERS, "Unknown canonical OpenGL provider")
     require("VioGpuWddm_Api" not in text, "INF API inventory already generated")
     require(not re.search(r"(?i)OpenGLDriverName|OpenCLDriverName|VulkanDriverName", text),
             "INF already contains API registrations")
@@ -217,6 +246,12 @@ def compose_inf(text, files):
     text = replace_directive(text, "VioGpuWddm_Install.NT",
         "AddReg = VioGpuWddm_DeviceSettings",
         "AddReg = VioGpuWddm_DeviceSettings, VioGpuWddm_ApiSettings")
+    provider_line = f'HKR,,OpenGLProvider,0x00000000,"{opengl_provider}"'
+    if re.search(r"(?im)^HKR,,OpenGLProvider,", text):
+        text = replace_directive(text, "VioGpuWddm_DeviceSettings",
+            'HKR,,OpenGLProvider,0x00000000,"opengl_zink.dll"', provider_line)
+    else:
+        text = append_section(text, "VioGpuWddm_DeviceSettings", [provider_line])
     text += "\n[VioGpuWddm_ApiFiles]\n" + "\n".join(files) + "\n"
     text += "\n[VioGpuWddm_ApiSettings]\n"
     for key, (_, filename, _, flags) in REGISTRATION.items():
@@ -227,7 +262,7 @@ def compose_inf(text, files):
     return text
 
 
-def assemble(driver, gl, cl, mesa, clvk, candidates):
+def assemble(driver, gl, cl, mesa, clvk, candidates, opengl_provider=None):
     require(driver.is_dir() and not driver.is_symlink(), "Missing staged driver directory")
     require(all(p.is_file() and not p.is_symlink() for p in driver.iterdir()),
             "Staged driver must contain flat regular files")
@@ -238,6 +273,7 @@ def assemble(driver, gl, cl, mesa, clvk, candidates):
                  "opencl": read_manifest(cl, "opencl", {"clvk": clvk})}
     candidate_manifest = read_candidate_umds(candidates)
     check_required(manifests)
+    opengl_provider = check_opengl_providers(manifests["opengl"], opengl_provider)
     for name, proxy in (("turnip.json", "viogpuopengl.dll"),
                         ("turnip-wow.json", "viogpuopengl_x86.dll")):
         data = json.loads((gl / name).read_text(encoding="utf-8-sig"))
@@ -270,7 +306,7 @@ def assemble(driver, gl, cl, mesa, clvk, candidates):
             "Candidate UMD must not replace an active registered runtime")
     inf = driver / "viogpuwddm.inf"
     original = inf.read_text(encoding="utf-8-sig")
-    updated = compose_inf(original, sorted(set(files) | {RECEIPT}, key=str.casefold))
+    updated = compose_inf(original, sorted(set(files) | {RECEIPT}, key=str.casefold), opengl_provider)
     for name, entry in files.items():
         source = roots[entry["family"]] / name
         require(sha(source) == entry["sha256"].lower(), f"Input changed during assembly: {name}")
@@ -287,7 +323,10 @@ def assemble(driver, gl, cl, mesa, clvk, candidates):
                "inf_sha256": sha(inf), "api_files_before_signing": files,
                "public_loaders": public_loaders,
                "loader_probes": manifests["opencl"]["loader_probes"],
+               "opengl_provider": opengl_provider,
                "registration": {key: value[1] for key, value in REGISTRATION.items()}}
+    if "opengl_providers" in manifests["opengl"]:
+        receipt["opengl_providers"] = manifests["opengl"]["opengl_providers"]
     (driver / RECEIPT).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return receipt
 
@@ -359,6 +398,16 @@ def finalize(driver):
     inf = driver / inf_name
     require(sha(inf) == inventory["inf_sha256"], "INF changed after flat composition")
     text = inf.read_text(encoding="utf-8-sig")
+    if "opengl_provider" in inventory:
+        provider = inventory["opengl_provider"]
+        provider_manifest = {"files": inventory["api_files_before_signing"],
+                             "sources": inventory["sources"]["opengl"]}
+        if "opengl_providers" in inventory:
+            provider_manifest["opengl_providers"] = inventory["opengl_providers"]
+        check_opengl_providers(provider_manifest, provider)
+        require(provider in OPENGL_PROVIDERS and
+                f'HKR,,OpenGLProvider,0x00000000,"{provider}"' in text,
+                "Missing/wrong canonical OpenGL provider registry selection")
     names = source_files(text)
     require(set(names) == set(inventory["api_files_before_signing"]) |
             {"viogpuwddm.sys", "viogpud3d.dll", RECEIPT}, "Unexpected copied file set")
@@ -389,6 +438,10 @@ def finalize(driver):
               "candidate_activation": inventory["candidate_activation"],
               "candidate_umds": inventory["candidate_umds"],
               "registration": inventory["registration"]}
+    if "opengl_provider" in inventory:
+        result["opengl_provider"] = inventory["opengl_provider"]
+    if "opengl_providers" in inventory:
+        result["opengl_providers"] = inventory["opengl_providers"]
     manifest_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 
@@ -402,6 +455,8 @@ def main():
     parser.add_argument("--mesa")
     parser.add_argument("--clvk")
     parser.add_argument("--candidate-root", type=Path)
+    parser.add_argument("--opengl-provider", choices=tuple(OPENGL_PROVIDERS),
+                        help="Canonical HKR REG_SZ selection; Freedreno requires verified fd+zink payloads")
     args = parser.parse_args()
     if args.finalize:
         receipt = finalize(args.driver)
@@ -410,7 +465,7 @@ def main():
     parser.error("--gl --cl --mesa --clvk required for staging") if any(
         value is None for value in (args.gl, args.cl, args.mesa, args.clvk)) else None
     candidates = args.candidate_root if args.candidate_root is not None else build_candidate_umds()
-    receipt = assemble(args.driver, args.gl, args.cl, args.mesa, args.clvk, candidates)
+    receipt = assemble(args.driver, args.gl, args.cl, args.mesa, args.clvk, candidates, args.opengl_provider)
     print(f"PASS staged {len(receipt['api_files_before_signing'])} flat API files in display INF")
     print("PASS staged DXVK/VKD3D ARM64 candidates flat and unregistered")
     print("PENDING PE/catalog signing, InfVerif, public-loader install, ABI and GPU tests")

@@ -100,6 +100,77 @@ class ComposerTests(unittest.TestCase):
     def assemble(self):
         return package.assemble(self.driver, self.gl, self.cl, MESA, CLVK, self.candidates)
 
+    def add_providers(self):
+        self.manifests["opengl"]["sources"]["provider_mesa"] = "c" * 40
+        self.manifests["opengl"]["opengl_providers"] = {
+            "default": "opengl_zink.dll", "backends": {"fd": "freedreno-wddm", "zink": "zink"}}
+        for provider in ("fd", "zink"):
+            for arch in package.ARCHES:
+                name = f"opengl_{provider}{'' if arch == 'arm64' else '_' + arch}.dll"
+                self.add("opengl", name, arch, "runtime")
+                self.manifests["opengl"]["files"][name].update(
+                    provider=provider, backend="freedreno-wddm" if provider == "fd" else "zink")
+        self.save()
+
+    def test_legacy_zink_default_is_canonical_reg_sz(self):
+        receipt = self.assemble()
+        self.assertEqual(receipt["opengl_provider"], "opengl_zink.dll")
+        self.assertIn('HKR,,OpenGLProvider,0x00000000,"opengl_zink.dll"', self.inf.read_text())
+
+    def test_older_input_inf_receives_default_provider(self):
+        self.inf.write_text(self.inf.read_text().replace('HKR,,OpenGLProvider,0x00000000,"opengl_zink.dll"\n', ''))
+        self.assemble()
+        self.assertIn('HKR,,OpenGLProvider,0x00000000,"opengl_zink.dll"', self.inf.read_text())
+
+    def test_older_staged_manifest_can_still_finalize(self):
+        receipt = self.assemble()
+        del receipt["opengl_provider"]
+        self.inf.write_text(self.inf.read_text().replace('HKR,,OpenGLProvider,0x00000000,"opengl_zink.dll"\n', ''))
+        receipt["inf_sha256"] = package.sha(self.inf)
+        (self.driver / package.RECEIPT).write_text(json.dumps(receipt))
+        self.assertNotIn("opengl_provider", package.finalize(self.driver))
+
+    def test_freedreno_selection_requires_provider_payload(self):
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "Freedreno selected without"):
+            package.assemble(self.driver, self.gl, self.cl, MESA, CLVK, self.candidates, "opengl_fd.dll")
+        self.assertEqual(before, self.snapshot())
+
+    def test_both_providers_copy_flat_and_selection_survives_finalization(self):
+        self.add_providers()
+        receipt = package.assemble(self.driver, self.gl, self.cl, MESA, CLVK, self.candidates, "opengl_fd.dll")
+        self.assertEqual(receipt["opengl_provider"], "opengl_fd.dll")
+        self.assertIn('HKR,,OpenGLProvider,0x00000000,"opengl_fd.dll"', self.inf.read_text())
+        self.assertTrue((self.driver / "opengl_fd.dll").is_file())
+        self.assertTrue((self.driver / "opengl_zink_x86.dll").is_file())
+        final = package.finalize(self.driver)
+        self.assertEqual(final["opengl_provider"], "opengl_fd.dll")
+        self.assertEqual(final["opengl_providers"]["backends"]["fd"], "freedreno-wddm")
+
+    def test_provider_missing_emulated_peer_rejected(self):
+        self.add_providers()
+        del self.manifests["opengl"]["files"]["opengl_fd_x86.dll"]
+        (self.gl / "opengl_fd_x86.dll").unlink()
+        self.save()
+        self.reject_unchanged("Missing/wrong actual OpenGL provider")
+
+    def test_mislabeled_provider_metadata_rejected(self):
+        self.add_providers()
+        self.manifests["opengl"]["files"]["opengl_fd.dll"]["backend"] = "zink"
+        self.save()
+        self.reject_unchanged("Missing/wrong actual OpenGL provider")
+
+    def test_canonical_dll_without_provider_contract_rejected(self):
+        self.add("opengl", "opengl_fd.dll", "arm64", "runtime")
+        self.save()
+        self.reject_unchanged("require verified provider metadata")
+
+    def test_arbitrary_provider_path_rejected(self):
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "Unknown canonical"):
+            package.assemble(self.driver, self.gl, self.cl, MESA, CLVK, self.candidates, "C:\\other\\opengl_fd.dll")
+        self.assertEqual(before, self.snapshot())
+
     def snapshot(self):
         return {p.name: p.read_bytes() for p in self.driver.iterdir()}
 

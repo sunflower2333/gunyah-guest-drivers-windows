@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'icd-proxy.cpp'))
 $start = $source.IndexOf('struct ScopedModulePaths')
-$end = $source.IndexOf('static HMODULE load_sibling', $start)
+$end = $source.IndexOf('static bool sibling_path', $start)
 if ($start -lt 0 -or $end -lt 0) { throw 'Proxy storage source changed' }
 $old = $source.Substring($start, $end - $start)
 if ($old -notmatch 'HeapAlloc' -or $old -notmatch 'HeapFree' -or $old -notmatch 'SetLastError') {

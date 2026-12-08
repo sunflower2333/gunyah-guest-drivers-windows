@@ -1003,13 +1003,15 @@ BOOLEAN VioGpuDod::RecordNativeSubmissionFence(_In_ UINT fenceId)
     return valid;
 }
 
-BOOLEAN VioGpuDod::RetireNativeSubmissionFence(_In_ UINT fenceId, _Out_ UINT *completedFence)
+BOOLEAN VioGpuDod::RetireNativeSubmissionFence(_In_ UINT fenceId, _Out_ UINT *completedFence,
+                                               _Out_ ULONG *fenceEpoch)
 {
-    if (fenceId == 0 || completedFence == NULL)
+    if (fenceId == 0 || completedFence == NULL || fenceEpoch == NULL)
     {
         return FALSE;
     }
     *completedFence = 0;
+    *fenceEpoch = 0;
 
     KIRQL oldIrql;
     KeAcquireSpinLock(&m_NativeFenceLock, &oldIrql);
@@ -1025,6 +1027,8 @@ BOOLEAN VioGpuDod::RetireNativeSubmissionFence(_In_ UINT fenceId, _Out_ UINT *co
     }
     if (match != NULL)
     {
+        // Keep the interrupt bound to the same tracker epoch as retirement.
+        *fenceEpoch = QueryNativeFenceEpoch();
         match->State = VioGpuNativeFenceRetired;
         while (m_NativeFenceCount != 0 && m_NativeFences[m_NativeFenceHead].State == VioGpuNativeFenceRetired)
         {
@@ -1415,7 +1419,7 @@ BOOLEAN VioGpuDod::NotifyNativeSchedulerInterrupt(_In_ const DXGKARGCB_NOTIFY_IN
     VIOGPU_NATIVE_SCHEDULER_NOTIFICATION synchronized = {};
     synchronized.Interface = &m_DxgkInterface;
     synchronized.Owner = this;
-    synchronized.FenceEpoch = fenceEpoch == 0 ? QueryNativeFenceEpoch() : fenceEpoch;
+    synchronized.FenceEpoch = fenceEpoch;
     synchronized.Data = *notification;
     BOOLEAN notified = FALSE;
     NTSTATUS status = m_DxgkInterface.DxgkCbSynchronizeExecution(m_DxgkInterface.DeviceHandle,
@@ -1440,7 +1444,8 @@ BOOLEAN VioGpuDod::NotifyNativeSchedulerInterrupt(_In_ const DXGKARGCB_NOTIFY_IN
 BOOLEAN VioGpuDod::NotifyNativeCompletedFence(_In_ UINT completedFence,
                                               _In_ UINT nodeOrdinal,
                                               _In_ UINT engineOrdinal,
-                                              _In_ BOOLEAN queueDpc)
+                                              _In_ BOOLEAN queueDpc,
+                                              _In_ ULONG fenceEpoch)
 {
     if (nodeOrdinal != 0 || engineOrdinal != 0)
     {
@@ -1456,7 +1461,7 @@ BOOLEAN VioGpuDod::NotifyNativeCompletedFence(_In_ UINT completedFence,
     notify.DmaCompleted.SubmissionFenceId = completedFence;
     notify.DmaCompleted.NodeOrdinal = nodeOrdinal;
     notify.DmaCompleted.EngineOrdinal = engineOrdinal;
-    if (!NotifyNativeSchedulerInterrupt(&notify, queueDpc))
+    if (!NotifyNativeSchedulerInterrupt(&notify, queueDpc, fenceEpoch))
     {
         RequestHardwareResetAtAnyIrql();
         if (ExAcquireRundownProtection(&m_HardwareOperations))
@@ -1479,8 +1484,9 @@ void VioGpuDod::NotifyNativeSubmissionCompletion(_In_ UINT fenceId,
                                                  _In_ BOOLEAN queueDpc)
 {
     UINT completedFence = 0;
+    ULONG fenceEpoch = 0;
     if (fenceId == 0 || nodeOrdinal != 0 || engineOrdinal != 0 ||
-        !RetireNativeSubmissionFence(fenceId, &completedFence))
+        !RetireNativeSubmissionFence(fenceId, &completedFence, &fenceEpoch))
     {
         NotifyNativeSubmissionFault(fenceId,
                                     STATUS_GRAPHICS_GPU_EXCEPTION_ON_DEVICE,
@@ -1489,7 +1495,7 @@ void VioGpuDod::NotifyNativeSubmissionCompletion(_In_ UINT fenceId,
                                     queueDpc);
         return;
     }
-    NotifyNativeCompletedFence(completedFence, nodeOrdinal, engineOrdinal, queueDpc);
+    NotifyNativeCompletedFence(completedFence, nodeOrdinal, engineOrdinal, queueDpc, fenceEpoch);
 }
 
 __declspec(noinline) void VioGpuDod::NotifyNativeSubmissionFault(_In_ UINT fenceId,
@@ -1647,9 +1653,10 @@ BOOLEAN VioGpuDod::DrainNativeSoftwareSubmissionCompletionsFromDpc(void)
     {
         InterlockedExchange(&m_NativeCompletedFence, static_cast<LONG>(completedFence));
     }
+    const ULONG fenceEpoch = QueryNativeFenceEpoch();
     KeReleaseSpinLock(&m_NativeFenceLock, oldIrql);
 
-    BOOLEAN published = completedFence == 0 || NotifyNativeCompletedFence(completedFence, 0, 0, FALSE);
+    BOOLEAN published = completedFence == 0 || NotifyNativeCompletedFence(completedFence, 0, 0, FALSE, fenceEpoch);
     if (!published)
     {
         return FALSE;
@@ -1663,12 +1670,13 @@ BOOLEAN VioGpuDod::DrainNativeSoftwareSubmissionCompletionsFromDpc(void)
 BOOLEAN VioGpuDod::CompleteNativeSystemSubmission(_In_ UINT fenceId, _In_ UINT nodeOrdinal, _In_ UINT engineOrdinal)
 {
     UINT completedFence = 0;
+    ULONG fenceEpoch = 0;
     if (fenceId == 0 || nodeOrdinal != 0 || engineOrdinal != 0 ||
-        !RetireNativeSubmissionFence(fenceId, &completedFence))
+        !RetireNativeSubmissionFence(fenceId, &completedFence, &fenceEpoch))
     {
         return FALSE;
     }
-    BOOLEAN published = NotifyNativeCompletedFence(completedFence, nodeOrdinal, engineOrdinal, TRUE);
+    BOOLEAN published = NotifyNativeCompletedFence(completedFence, nodeOrdinal, engineOrdinal, TRUE, fenceEpoch);
     if (!published)
     {
         return FALSE;
@@ -4719,6 +4727,28 @@ NTSTATUS VioGpuDod::SetVidPnSourceVisibility(_In_ CONST DXGKARG_SETVIDPNSOURCEVI
 
     if (pSetVidPnSourceVisibility->Visible)
     {
+        /* SystemDisplayEnable is allowed to hand the adapter to the VGA
+         * framebuffer while the adapter remains in D0.  Native Context then
+         * has no mandatory D0 callback when Windows returns to the VidPn
+         * source, so the transport can remain offline with the reset gate
+         * latched even though the display device is healthy.  Recover at the
+         * first physical-source visibility transition, before UMD adapter
+         * admission queries the native capset.  The D0 state machine owns the
+         * D3 teardown, transport rebuild, fence reset, and publication gates.
+         */
+#if defined(VIOGPU_NATIVE_CONTEXT)
+        if (IsHardwareResetRequested() && m_pHWDevice != NULL && m_AdapterPowerState == PowerDeviceD0)
+        {
+            NTSTATUS recoveryStatus = SetPowerState(DISPLAY_ADAPTER_HW_ID,
+                                                     PowerDeviceD0,
+                                                     PowerActionNone,
+                                                     FALSE);
+            if (!NT_SUCCESS(recoveryStatus))
+            {
+                return recoveryStatus;
+            }
+        }
+#endif
         m_CurrentMode.Flags.FullscreenPresent = TRUE;
     }
     else

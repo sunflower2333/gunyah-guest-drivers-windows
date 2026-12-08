@@ -63,11 +63,17 @@ HKR,,EventMessageFile,%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\IoLogMsg.dll"
 HKR,,TypesSupported,%REG_DWORD%,7
 
 [VioGpuWddm_DeviceSettings]
-HKR,,HWCursor,%REG_DWORD%,0
+; The display registration has a real virtio-gpu cursor queue. Keep pointer
+; updates off the composed primary so moving the pointer does not trigger a
+; full-screen present and scanout copy. Render-only registrations still clear
+; this capability in GetRegisterInfo after reading RenderOnly.
+HKR,,HWCursor,%REG_DWORD%,1
 HKR,,FlexResolution,%REG_DWORD%,1
 HKR,,UsePhysicalMemory,%REG_DWORD%,0
 HKR,,UsePresentProgress,%REG_DWORD%,0
 HKR,,RenderOnly,%REG_DWORD%,0
+; One canonical provider name selects the matching native/x64/x86 sibling.
+HKR,,OpenGLProvider,0x00000000,"opengl_zink.dll"
 HKR,,UserModeDriverName,%REG_MULTI_SZ%,"%13%\viogpud3d.dll","%13%\viogpud3d.dll","%13%\viogpud3d.dll"
 HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,viogpud3d,viogpud3d,viogpud3d
 

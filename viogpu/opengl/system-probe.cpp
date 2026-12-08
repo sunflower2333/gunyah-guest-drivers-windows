@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// --load-only never creates a graphics context. --system uses Microsoft's runtime.
+// The load modes never create a context. The system modes use Microsoft's runtime.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <GL/gl.h>
@@ -9,6 +9,7 @@
 #include <cwchar>
 #include <vulkan/vulkan_core.h>
 #include <viogpu_private_gl.h>
+#include "provider-selection.h"
 
 static int error(const char *what)
 {
@@ -18,6 +19,8 @@ static int error(const char *what)
                               L"viogpuopengl_x64.dll",
                               L"viogpuopengl_x86.dll",
                               VIOGPU_WIDE(VIOGPU_GL_DLL),
+                              provider_dll(OpenGLProvider::Zink),
+                              provider_dll(OpenGLProvider::Freedreno),
                               VIOGPU_WIDE(VIOGPU_GL_LOADER_DLL),
                               VIOGPU_WIDE(VIOGPU_GL_VK_DLL)};
     for (const wchar_t *name : names)
@@ -40,10 +43,11 @@ int wmain(int argc, wchar_t **argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     if (argc != 3 && !(argc == 4 && !wcscmp(argv[1], L"--load-foreign")))
     {
-        return error("usage: system-probe --load-only|--load-default|--system <absolute package opengl directory>");
+        return error("usage: system-probe --load-only|--load-default|--system|--system-freedreno <absolute package opengl directory>");
     }
     wchar_t path[32768];
-    if (!GetFullPathNameW(argv[2], _countof(path), path, nullptr))
+    const DWORD length = GetFullPathNameW(argv[2], _countof(path), path, nullptr);
+    if (!length || length >= _countof(path))
     {
         return error("package path");
     }
@@ -66,6 +70,7 @@ int wmain(int argc, wchar_t **argv)
         error("preload foreign module control");
         return 2;
     }
+    const bool freedreno = !wcscmp(argv[1], L"--system-freedreno");
     if (!wcscmp(argv[1], L"--load-only") || !wcscmp(argv[1], L"--load-default") || !wcscmp(argv[1], L"--load-foreign"))
     {
         if (wcscat_s(path, icd))
@@ -111,7 +116,7 @@ int wmain(int argc, wchar_t **argv)
         }
         std::printf("VULKAN_ICD_GLOBAL_ENTRYPOINTS=PASS (no instance or device created)\n");
     }
-    else if (!wcscmp(argv[1], L"--system"))
+    else if (freedreno || !wcscmp(argv[1], L"--system"))
     {
         // The import table references Windows opengl32.dll, never Mesa's app-local wrapper.
         HMODULE runtime = GetModuleHandleW(L"opengl32.dll");
@@ -167,7 +172,11 @@ int wmain(int argc, wchar_t **argv)
         }
         const char *renderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
         std::printf("GL_RENDERER=%s\n", renderer ? renderer : "null");
-        if (!renderer || !std::strstr(renderer, "zink") || !std::strstr(renderer, "TURNIP"))
+        const char *vendor = reinterpret_cast<const char *>(glGetString(GL_VENDOR));
+        const bool hardware = renderer && (freedreno
+            ? vendor && !std::strcmp(vendor, "freedreno") && std::strstr(renderer, "Adreno")
+            : std::strstr(renderer, "zink") && std::strstr(renderer, "TURNIP"));
+        if (!hardware)
         {
             return error("accelerated renderer");
         }
@@ -198,10 +207,29 @@ int wmain(int argc, wchar_t **argv)
     {
         return error("unknown mode");
     }
-    HMODULE gallium = GetModuleHandleW(VIOGPU_WIDE(VIOGPU_GL_DLL));
+    const auto provider = freedreno ? OpenGLProvider::Freedreno : OpenGLProvider::Zink;
+    const wchar_t *name = provider_dll(provider);
     wchar_t actual[32768], expected[32768];
-    if (!GetFullPathNameW(argv[2], _countof(expected), expected, nullptr) || wcscat_s(expected, L"\\") ||
-        wcscat_s(expected, VIOGPU_WIDE(VIOGPU_GL_DLL)) || !gallium ||
+    const DWORD expectedLength = GetFullPathNameW(argv[2], _countof(expected), expected, nullptr);
+    if (!expectedLength || expectedLength >= _countof(expected) || wcscat_s(expected, L"\\"))
+    {
+        return error("package path for Mesa ICD");
+    }
+    const size_t leaf = std::wcslen(expected);
+    if (wcscat_s(expected, name))
+    {
+        return error("Mesa ICD path length");
+    }
+    if (!freedreno && GetFileAttributesW(expected) == INVALID_FILE_ATTRIBUTES &&
+        GetLastError() == ERROR_FILE_NOT_FOUND)
+    {
+        name = VIOGPU_WIDE(VIOGPU_GL_DLL);
+        expected[leaf] = L'\0';
+        if (wcscat_s(expected, name))
+            return error("legacy Mesa ICD path length");
+    }
+    HMODULE gallium = GetModuleHandleW(name);
+    if (!gallium ||
         !GetModuleFileNameW(gallium, actual, _countof(actual)) || _wcsicmp(actual, expected))
     {
         return error("actual architecture Mesa ICD path");

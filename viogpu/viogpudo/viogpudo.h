@@ -1754,10 +1754,11 @@ class VioGpuDod
     BOOLEAN NotifyNativeCompletedFence(_In_ UINT completedFence,
                                        _In_ UINT nodeOrdinal,
                                        _In_ UINT engineOrdinal,
-                                       _In_ BOOLEAN queueDpc);
+                                       _In_ BOOLEAN queueDpc,
+                                       _In_ ULONG fenceEpoch);
     BOOLEAN NotifyNativeSchedulerInterrupt(_In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA *notification,
                                            _In_ BOOLEAN queueDpc,
-                                           _In_ ULONG fenceEpoch = 0);
+                                           _In_ ULONG fenceEpoch);
     BOOLEAN PrepareNativeSchedulerNotificationAtDirql(_Inout_ DXGKARGCB_NOTIFY_INTERRUPT_DATA *notification,
                                                        _In_ ULONG fenceEpoch);
     ULONG QueryNativeFenceEpoch(void) const
@@ -1766,7 +1767,7 @@ class VioGpuDod
             const_cast<volatile LONG *>(&m_NativeFenceEpoch), 0, 0));
     }
     BOOLEAN RecordNativeSubmissionFence(_In_ UINT fenceId);
-    BOOLEAN RetireNativeSubmissionFence(_In_ UINT fenceId, _Out_ UINT *completedFence);
+    BOOLEAN RetireNativeSubmissionFence(_In_ UINT fenceId, _Out_ UINT *completedFence, _Out_ ULONG *fenceEpoch);
     BOOLEAN IsNativeFenceQueueEmpty(void);
     void ResetNativeFenceTracker(void);
     void InvalidateNativeFenceTracker(void);
