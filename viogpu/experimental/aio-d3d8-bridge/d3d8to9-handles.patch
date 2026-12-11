@@ -1,0 +1,428 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3b5c101..f8b82d3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -18,6 +18,7 @@ set(D3D8TO9_SOURCE
+   source/d3dx9.hpp
+   source/interface_query.cpp
+   source/interface_query.hpp
++  source/handle_table.hpp
+   res/d3d8.def
+   res/d3d8to9.rc
+ )
+diff --git a/source/d3d8to9.hpp b/source/d3d8to9.hpp
+index f864ffb..13b8ff0 100644
+--- a/source/d3d8to9.hpp
++++ b/source/d3d8to9.hpp
+@@ -6,7 +6,7 @@
+ #pragma once
+ 
+ #include <vector>
+-#include <unordered_set>
++#include "handle_table.hpp"
+ #include "d3d8.hpp"
+ #include "interface_query.hpp"
+ 
+@@ -48,6 +48,8 @@ private:
+ 	std::vector<D3DDISPLAYMODE> CurrentAdapterModes[MAX_ADAPTERS];
+ };
+ 
++struct VertexShaderInfo;
++
+ class Direct3DDevice8 : public IDirect3DDevice8
+ {
+ 	Direct3DDevice8(const Direct3DDevice8 &) = delete;
+@@ -182,7 +184,9 @@ private:
+ 	DWORD ClipPlaneRenderState = 0;
+ 
+ 	// Store shader handles and state block tokens so they can be destroyed later to mirror D3D8 behavior
+-	std::unordered_set<DWORD> PixelShaderHandles, VertexShaderHandles, StateBlockTokens;
++	HandleTable<IDirect3DPixelShader9, 0x20000000> PixelShaderHandles;
++	HandleTable<VertexShaderInfo, 0x80000000> VertexShaderHandles;
++	HandleTable<IDirect3DStateBlock9, 0x40000000> StateBlockTokens;
+ 	unsigned int VertexShaderAndDeclarationCount = 0;
+ };
+ 
+diff --git a/source/d3d8to9_device.cpp b/source/d3d8to9_device.cpp
+index 7428bea..1adccab 100644
+--- a/source/d3d8to9_device.cpp
++++ b/source/d3d8to9_device.cpp
+@@ -205,7 +205,7 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::Reset(D3DPRESENT_PARAMETERS8 *pPresen
+ 	if (deviceState == D3DERR_DEVICENOTRESET) {
+ 		while (!StateBlockTokens.empty())
+ 		{
+-			DWORD Token = *StateBlockTokens.begin();
++			DWORD Token = StateBlockTokens.first();
+ 			DeleteStateBlock(Token);
+ 		}
+ 	}
+@@ -812,12 +812,19 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::EndStateBlock(DWORD *pToken)
+ 	if (!IsRecordingState)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	HRESULT hr = ProxyInterface->EndStateBlock(reinterpret_cast<IDirect3DStateBlock9**>(pToken));
++	*pToken = 0;
++	IDirect3DStateBlock9 *block = nullptr;
++	HRESULT hr = ProxyInterface->EndStateBlock(&block);
+ 
+ 	if (SUCCEEDED(hr))
+ 	{
+-		StateBlockTokens.insert(*pToken);
+ 		IsRecordingState = false;
++		*pToken = StateBlockTokens.insert(block);
++		if (!*pToken)
++		{
++			block->Release();
++			return E_OUTOFMEMORY;
++		}
+ 	}
+ 
+ 	return hr;
+@@ -830,10 +837,11 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::ApplyStateBlock(DWORD Token)
+ 	if (IsRecordingState)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	if (StateBlockTokens.find(Token) == StateBlockTokens.end())
++	IDirect3DStateBlock9 *const block = StateBlockTokens.find(Token);
++	if (!block)
+ 		return D3D_OK;
+ 
+-	return reinterpret_cast<IDirect3DStateBlock9 *>(Token)->Apply();
++	return block->Apply();
+ }
+ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CaptureStateBlock(DWORD Token)
+ {
+@@ -843,10 +851,11 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CaptureStateBlock(DWORD Token)
+ 	if (IsRecordingState)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	if (StateBlockTokens.find(Token) == StateBlockTokens.end())
++	IDirect3DStateBlock9 *const block = StateBlockTokens.find(Token);
++	if (!block)
+ 		return D3D_OK;
+ 
+-	return reinterpret_cast<IDirect3DStateBlock9 *>(Token)->Capture();
++	return block->Capture();
+ }
+ HRESULT STDMETHODCALLTYPE Direct3DDevice8::DeleteStateBlock(DWORD Token)
+ {
+@@ -856,12 +865,11 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::DeleteStateBlock(DWORD Token)
+ 	if (IsRecordingState)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	if (StateBlockTokens.find(Token) == StateBlockTokens.end())
++	IDirect3DStateBlock9 *const block = StateBlockTokens.erase(Token);
++	if (!block)
+ 		return D3D_OK;
+ 
+-	reinterpret_cast<IDirect3DStateBlock9 *>(Token)->Release();
+-
+-	StateBlockTokens.erase(Token);
++	block->Release();
+ 
+ 	return D3D_OK;
+ }
+@@ -877,10 +885,19 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreateStateBlock(D3DSTATEBLOCKTYPE Ty
+ 	if (IsRecordingState)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	HRESULT hr = ProxyInterface->CreateStateBlock(Type, reinterpret_cast<IDirect3DStateBlock9 **>(pToken));
++	*pToken = 0;
++	IDirect3DStateBlock9 *block = nullptr;
++	HRESULT hr = ProxyInterface->CreateStateBlock(Type, &block);
+ 
+ 	if (SUCCEEDED(hr))
+-		StateBlockTokens.insert(*pToken);
++	{
++		*pToken = StateBlockTokens.insert(block);
++		if (!*pToken)
++		{
++			block->Release();
++			return E_OUTOFMEMORY;
++		}
++	}
+ 
+ 	return hr;
+ }
+@@ -1595,17 +1612,19 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreateVertexShader(const DWORD *pDecl
+ 
+ 		if (SUCCEEDED(hr))
+ 		{
+-			// Since 'Shader' is at least 8 byte aligned, we can safely shift it to right and end up not overwriting the top bit
+-			assert((reinterpret_cast<DWORD>(ShaderInfo) & 1) == 0);
+-			const DWORD ShaderMagic = reinterpret_cast<DWORD>(ShaderInfo) >> 1;
+-
+-			*pHandle = ShaderMagic | 0x80000000;
+-
+-			VertexShaderHandles.insert(*pHandle);
+-			VertexShaderAndDeclarationCount++;
+-			if (ShaderInfo->Shader)
++			*pHandle = VertexShaderHandles.insert(ShaderInfo);
++			if (!*pHandle)
++			{
++				ShaderInfo->Declaration->Release();
++				if (ShaderInfo->Shader)
++					ShaderInfo->Shader->Release();
++				hr = E_OUTOFMEMORY;
++			}
++			else
+ 			{
+ 				VertexShaderAndDeclarationCount++;
++				if (ShaderInfo->Shader)
++					VertexShaderAndDeclarationCount++;
+ 			}
+ 		}
+ 		else
+@@ -1647,8 +1666,9 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::SetVertexShader(DWORD Handle)
+ 	}
+ 	else
+ 	{
+-		const DWORD handleMagic = Handle << 1;
+-		VertexShaderInfo *const ShaderInfo = reinterpret_cast<VertexShaderInfo *>(handleMagic);
++		VertexShaderInfo *const ShaderInfo = VertexShaderHandles.find(Handle);
++		if (!ShaderInfo)
++			return D3DERR_INVALIDCALL;
+ 
+ 		hr = ProxyInterface->SetVertexShader(ShaderInfo->Shader);
+ 		ProxyInterface->SetVertexDeclaration(ShaderInfo->Declaration);
+@@ -1679,7 +1699,8 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::DeleteVertexShader(DWORD Handle)
+ 	if ((Handle & 0x80000000) == 0)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	if (VertexShaderHandles.erase(Handle) == 0)
++	VertexShaderInfo *const ShaderInfo = VertexShaderHandles.erase(Handle);
++	if (!ShaderInfo)
+ 		return D3DERR_INVALIDCALL;
+ 
+ 	if (CurrentVertexShaderHandle == Handle)
+@@ -1689,9 +1710,6 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::DeleteVertexShader(DWORD Handle)
+ 		CurrentVertexShaderHandle = 0;
+ 	}
+ 
+-	const DWORD HandleMagic = Handle << 1;
+-	VertexShaderInfo *const ShaderInfo = reinterpret_cast<VertexShaderInfo *>(HandleMagic);
+-
+ 	if (ShaderInfo->Shader != nullptr) 
+ 	{
+ 		ShaderInfo->Shader->Release();
+@@ -1737,8 +1755,10 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::GetVertexShaderFunction(DWORD Handle,
+ 	if ((Handle & 0x80000000) == 0)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	const DWORD HandleMagic = Handle << 1;
+-	IDirect3DVertexShader9 *VertexShaderInterface = reinterpret_cast<VertexShaderInfo *>(HandleMagic)->Shader;
++	VertexShaderInfo *const ShaderInfo = VertexShaderHandles.find(Handle);
++	if (!ShaderInfo)
++		return D3DERR_INVALIDCALL;
++	IDirect3DVertexShader9 *VertexShaderInterface = ShaderInfo->Shader;
+ 
+ 	if (VertexShaderInterface == nullptr)
+ 		return D3DERR_INVALIDCALL;
+@@ -2274,7 +2294,8 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreatePixelShader(const DWORD *pFunct
+ 		return hr;
+ 	}
+ 
+-	hr = ProxyInterface->CreatePixelShader(static_cast<const DWORD *>(Assembly->GetBufferPointer()), reinterpret_cast<IDirect3DPixelShader9 **>(pHandle));
++	IDirect3DPixelShader9 *shader = nullptr;
++	hr = ProxyInterface->CreatePixelShader(static_cast<const DWORD *>(Assembly->GetBufferPointer()), &shader);
+ 
+ 	Assembly->Release();
+ 
+@@ -2286,14 +2307,22 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CreatePixelShader(const DWORD *pFunct
+ 	}
+ 	else
+ 	{
+-		PixelShaderHandles.insert(*pHandle);
++		*pHandle = PixelShaderHandles.insert(shader);
++		if (!*pHandle)
++		{
++			shader->Release();
++			return E_OUTOFMEMORY;
++		}
+ 	}
+ 
+ 	return hr;
+ }
+ HRESULT STDMETHODCALLTYPE Direct3DDevice8::SetPixelShader(DWORD Handle)
+ {
+-	const HRESULT hr = ProxyInterface->SetPixelShader(reinterpret_cast<IDirect3DPixelShader9 *>(Handle));
++	IDirect3DPixelShader9 *const shader = PixelShaderHandles.find(Handle);
++	if (Handle && !shader)
++		return D3DERR_INVALIDCALL;
++	const HRESULT hr = ProxyInterface->SetPixelShader(shader);
+ 	if (FAILED(hr))
+ 		return hr;
+ 
+@@ -2315,13 +2344,14 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::DeletePixelShader(DWORD Handle)
+ 	if (Handle == 0)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	if (PixelShaderHandles.erase(Handle) == 0)
++	IDirect3DPixelShader9 *const shader = PixelShaderHandles.erase(Handle);
++	if (!shader)
+ 		return D3DERR_INVALIDCALL;
+ 
+ 	if (CurrentPixelShaderHandle == Handle)
+ 		SetPixelShader(0);
+ 
+-	reinterpret_cast<IDirect3DPixelShader9 *>(Handle)->Release();
++	shader->Release();
+ 
+ 	return D3D_OK;
+ }
+@@ -2342,7 +2372,9 @@ HRESULT STDMETHODCALLTYPE Direct3DDevice8::GetPixelShaderFunction(DWORD Handle,
+ 	if (Handle == 0)
+ 		return D3DERR_INVALIDCALL;
+ 
+-	IDirect3DPixelShader9 *const PixelShaderInterface = reinterpret_cast<IDirect3DPixelShader9 *>(Handle);
++	IDirect3DPixelShader9 *const PixelShaderInterface = PixelShaderHandles.find(Handle);
++	if (!PixelShaderInterface)
++		return D3DERR_INVALIDCALL;
+ 
+ #ifndef D3D8TO9NOLOG
+ 	LOG << "> Returning translated shader byte code." << std::endl;
+@@ -2379,13 +2411,13 @@ void Direct3DDevice8::ReleaseShadersAndStateBlocks()
+ {
+ 	while (!PixelShaderHandles.empty())
+ 	{
+-		DWORD Handle = *PixelShaderHandles.begin();
++		DWORD Handle = PixelShaderHandles.first();
+ 		DeletePixelShader(Handle);
+ 	}
+ 
+ 	while (!VertexShaderHandles.empty())
+ 	{
+-		DWORD Handle = *VertexShaderHandles.begin();
++		DWORD Handle = VertexShaderHandles.first();
+ 		DeleteVertexShader(Handle);
+ 	}
+ 
+@@ -2393,7 +2425,7 @@ void Direct3DDevice8::ReleaseShadersAndStateBlocks()
+ 
+ 	while (!StateBlockTokens.empty())
+ 	{
+-		DWORD Token = *StateBlockTokens.begin();
++		DWORD Token = StateBlockTokens.first();
+ 		DeleteStateBlock(Token);
+ 	}
+ }
+diff --git a/source/handle_table.hpp b/source/handle_table.hpp
+new file mode 100644
+index 0000000..754d4ac
+--- /dev/null
++++ b/source/handle_table.hpp
+@@ -0,0 +1,53 @@
++// D3D8 exposes DWORD handles even in a 64-bit client. Never store pointers in
++// those output slots or derive pointers from application-supplied tokens.
++#pragma once
++
++#include <cstdint>
++#include <new>
++#include <unordered_map>
++
++template <typename T, std::uint32_t Prefix, std::uint32_t IndexMask = 0x1fffffff>
++class HandleTable
++{
++	static_assert((Prefix & IndexMask) == 0, "Handle type and index overlap");
++	std::unordered_map<std::uint32_t, T *> values;
++	std::uint32_t next = 1;
++
++public:
++	std::uint32_t insert(T *value)
++	{
++		if (!value || next > IndexMask)
++			return 0;
++		const std::uint32_t token = Prefix | next;
++		try
++		{
++			values.emplace(token, value);
++		}
++		catch (const std::bad_alloc &)
++		{
++			return 0;
++		}
++		++next; // Never reuse a deleted token during this device lifetime.
++		return token;
++	}
++
++	T *find(std::uint32_t token) const
++	{
++		const auto it = values.find(token);
++		return it == values.end() ? nullptr : it->second;
++	}
++
++	T *erase(std::uint32_t token)
++	{
++		const auto it = values.find(token);
++		if (it == values.end())
++			return nullptr;
++		T *const value = it->second;
++		values.erase(it);
++		return value;
++	}
++
++	bool empty() const { return values.empty(); }
++	std::size_t size() const { return values.size(); }
++	std::uint32_t first() const { return values.empty() ? 0 : values.begin()->first; }
++};
+diff --git a/tests/handle_table_test.cpp b/tests/handle_table_test.cpp
+new file mode 100644
+index 0000000..8967808
+--- /dev/null
++++ b/tests/handle_table_test.cpp
+@@ -0,0 +1,55 @@
++#include "../source/handle_table.hpp"
++#include <cassert>
++#include <cstdio>
++#include <cstdint>
++#include <vector>
++
++int main()
++{
++    int object = 7;
++    assert(sizeof(void *) == 8);
++    assert(reinterpret_cast<std::uintptr_t>(&object) > UINT32_MAX);
++    HandleTable<int, 0x80000000> vertices;
++    HandleTable<int, 0x20000000> pixels;
++    HandleTable<int, 0x40000000> states;
++    assert(!vertices.insert(nullptr));
++    const auto vertex = vertices.insert(&object);
++    const auto pixel = pixels.insert(&object);
++    const auto state = states.insert(&object);
++    assert(vertex != pixel && pixel != state && state != vertex);
++    assert(vertex & 0x80000000);
++    assert(vertices.find(vertex) == &object && pixels.find(pixel) == &object);
++    assert(states.find(state) == &object);
++    assert(!vertices.find(0) && !vertices.find(pixel) && !vertices.find(state));
++    assert(!pixels.find(vertex) && !states.find(pixel));
++    assert(vertices.erase(vertex) == &object);
++    assert(!vertices.erase(vertex) && !vertices.find(vertex));
++    const auto replacement = vertices.insert(&object);
++    assert(replacement != vertex && vertices.find(replacement) == &object);
++
++    // These two pointers have identical low DWORDs. A pointer cast or a DWORD
++    // output write cannot represent both; the production table must preserve
++    // their complete identity without ever dereferencing the fixture addresses.
++    int *a = reinterpret_cast<int *>(std::uintptr_t(0x100001000));
++    int *b = reinterpret_cast<int *>(std::uintptr_t(0x200001000));
++    const auto ta = vertices.insert(a), tb = vertices.insert(b);
++    assert(ta != tb && vertices.find(ta) == a && vertices.find(tb) == b);
++
++    HandleTable<int, 0x80000000, 3> bounded;
++    const auto t1 = bounded.insert(&object), t2 = bounded.insert(&object);
++    const auto t3 = bounded.insert(&object);
++    assert(t1 && t2 && t3 && !bounded.insert(&object));
++    assert(bounded.erase(t2) == &object && !bounded.insert(&object));
++    assert(bounded.find(t1) == &object && bounded.find(t3) == &object);
++    assert(!bounded.find(t2));
++
++    std::vector<int> objects(10000);
++    std::vector<std::uint32_t> tokens;
++    for (int &value : objects) tokens.push_back(states.insert(&value));
++    for (std::size_t i = 0; i < objects.size(); ++i)
++        assert(states.find(tokens[i]) == &objects[i]);
++    for (const auto token : tokens) assert(states.erase(token));
++    assert(states.size() == 1 && states.first() == state);
++    assert(states.erase(state) == &object && states.empty() && states.first() == 0);
++    std::puts("PASS: 64-bit pointer identity, typed DWORD tokens, stale handles, exhaustion, 10000 live handles");
++}
