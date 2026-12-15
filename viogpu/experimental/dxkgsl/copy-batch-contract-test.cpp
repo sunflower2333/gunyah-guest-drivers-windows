@@ -192,6 +192,39 @@ int main()
 {
    {
       Fixture f;
+      HeapStorage a{&f.device, &f.source, true}, b{&f.device, &f.destination, true};
+      Resource src{&a, native_page}, dst{&b, native_page};
+      register_resource(f.device, src);
+      register_resource(f.device, dst);
+      auto list = f.list();
+      list.closed = false;
+      for (unsigned i = 0; i < 2048; i += 4)
+         check(append_buffer_copy(list, &dst, i, &src, i, 4) == S_OK, "append contiguous dword");
+      check(list.copies.size() == 1 && list.copies[0].commands[1] == 512,
+            "contiguous dwords fit a single packet");
+      D3D12DDIARG_RESOURCE_BARRIER_0003 barrier{};
+      barrier.Type = D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION;
+      barrier.Transition = {{&dst}, UINT32_MAX, D3D12DDI_RESOURCE_STATE_COPY_DEST,
+                            D3D12DDI_RESOURCE_STATE_COPY_SOURCE};
+      record_barriers({&list}, 1, &barrier);
+      barrier.Transition.StateBefore = D3D12DDI_RESOURCE_STATE_COPY_SOURCE;
+      barrier.Transition.StateAfter = D3D12DDI_RESOURCE_STATE_COPY_DEST;
+      record_barriers({&list}, 1, &barrier);
+      check(list.status == S_OK && append_buffer_copy(list, &dst, 2048, &src, 2048, 4) == S_OK &&
+            list.copies.size() == 2, "do not fold across barriers");
+      check(append_buffer_copy(list, &dst, 2056, &src, 2052, 4) == S_OK &&
+            list.copies.size() == 3, "retain destination gap");
+      check(append_buffer_copy(list, &dst, 2060, &src, 2060, 4) == S_OK &&
+            list.copies.size() == 4, "retain source gap");
+      check(append_buffer_copy(list, &dst, native_page, &src, 2064, 4) == E_INVALIDARG &&
+            list.copies.size() == 4, "reject invalid tail before attempting a merge");
+      list.closed = true;
+      const D3D12DDI_HCOMMANDLIST handles[]{{&list}};
+      check(execute(f.queue, 1, handles) == S_OK && f.transport.renders == 1 &&
+            f.transport.submissions.front().packets.size() == 4, "single retired page with gaps");
+   }
+   {
+      Fixture f;
       HeapStorage backing{&f.device, &f.source, true};
       Resource from{&backing, 64}, via{&backing, 64}, to{&backing, 64};
       via.offset = 128; to.offset = 256;

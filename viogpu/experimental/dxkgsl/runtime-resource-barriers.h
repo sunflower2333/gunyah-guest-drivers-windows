@@ -81,6 +81,7 @@ inline void APIENTRY record_barriers(D3D12DDI_HCOMMANDLIST handle, UINT count,
    {
       const std::lock_guard<std::mutex> lock(list->device->mutex);
       status = validate_resource_barriers(*list, count, barriers);
+      if (count) list->allow_copy_merge = false;
    }
    // Accepted resources have one linear layout. CP_MEMCPY ends each packet
    // with CP_WAIT_MEM_WRITES; mixed-engine batches retire at their boundaries.

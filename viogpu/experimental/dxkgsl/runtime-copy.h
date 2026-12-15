@@ -208,6 +208,7 @@ struct RuntimeList {
    D3D12DDI_INDEX_BUFFER_VIEW index{};
    HRESULT status = S_OK;
    bool closed = false;
+   bool allow_copy_merge = false;
 };
 
 inline HRESULT retire(RuntimeQueue &queue)
@@ -541,8 +542,29 @@ inline HRESULT append_buffer_copy(RuntimeList &list, const Resource *to, uint64_
                            {destination_base, to->bytes, to_offset},
                            bytes, copy.commands))
       return E_INVALIDARG;
+   // Merge only contiguous segments of two different allocations on a copy
+   // list. Both original ranges were validated independently. A barrier or a
+   // list boundary must leave the preceding CP_WAIT_MEM_WRITES intact.
+   if (list.flags == D3D12DDI_COMMAND_QUEUE_FLAG_COPY && list.allow_copy_merge &&
+       !list.copies.empty() && copy.source != copy.destination) {
+      auto &last = list.copies.back();
+      if (last.source == copy.source && last.destination == copy.destination) {
+         auto &packet = last.commands;
+         const uint64_t previous = uint64_t(packet[1]) * 4;
+         const uint64_t src = packet[2] | (uint64_t(packet[3]) << 32);
+         const uint64_t dst = packet[4] | (uint64_t(packet[5]) << 32);
+         if (source_address >= src && source_address - src == previous &&
+             destination_address >= dst && destination_address - dst == previous &&
+             !copy_ranges_overlap(src, dst, previous + bytes) &&
+             copy.commands[1] <= UINT32_MAX - packet[1]) {
+            packet[1] += copy.commands[1];
+            return S_OK;
+         }
+      }
+   }
    try {
       list.copies.push_back(copy);
+      list.allow_copy_merge = true;
    } catch (const std::bad_alloc &) {
       return E_OUTOFMEMORY;
    }

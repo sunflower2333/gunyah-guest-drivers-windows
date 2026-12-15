@@ -1067,7 +1067,7 @@ bool copy_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DEV
          core.pfnDestroyCommandQueue(device, {queue_storage[i].data()});
       const unsigned submissions = i == 2 ? 0 : 1 + (i == 1 && runtime.measure ? measured_rounds : 0);
       const unsigned last_fence = i == 0 ? 1 : i == 1 ? submissions + 1 : 0;
-      const unsigned indirect_bytes = i == 2 ? 0 : 2 * sizeof(droidvm::adreno::BufferCopyPacket);
+      const unsigned indirect_bytes = i == 2 ? 0 : sizeof(droidvm::adreno::BufferCopyPacket);
       retired = retired && queues[i].rendered == submissions && queues[i].retired == last_fence &&
          queues[i].notifications == (runtime.use_events ? submissions : 0) &&
          queues[i].last_indirect_bytes == indirect_bytes;

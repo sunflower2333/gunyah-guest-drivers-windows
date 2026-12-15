@@ -184,7 +184,17 @@ bool buffer_alias_and_read(Runtime &runtime, D3D12DDI_HDEVICE device,
          for (UINT i = index * copies_per_list; i < (index + 1) * copies_per_list; ++i) {
             const D3D12DDIARG_BUFFER_PLACEMENT from{{{{aliases[1].data()}, source_offsets[i]}}};
             const D3D12DDIARG_BUFFER_PLACEMENT to{{{{aliases[3].data()}, destination_offsets[i]}}};
-            commands.pfnCopyBufferRegion(list.hDrvCommandList, to, from, lengths[i]);
+            if (runtime.split_alias_copies) {
+               for (UINT offset = 0; offset < lengths[i]; offset += 4) {
+                  auto src = from;
+                  auto dst = to;
+                  src.BaseAddress.UMD.Offset += offset;
+                  dst.BaseAddress.UMD.Offset += offset;
+                  commands.pfnCopyBufferRegion(list.hDrvCommandList, dst, src, 4);
+               }
+            } else {
+               commands.pfnCopyBufferRegion(list.hDrvCommandList, to, from, lengths[i]);
+            }
          }
       }
       commands.pfnCloseCommandList(list.hDrvCommandList);
