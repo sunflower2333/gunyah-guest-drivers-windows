@@ -38,6 +38,7 @@ struct Runtime {
    };
    tu_wddm_device device;
    Queue owner{this};
+   HANDLE color_resource = nullptr;
    std::map<HANDLE, ResourceHandles> resources;
    std::map<D3DKMT_HANDLE, bool> individual_allocations;
    unsigned individual_created = 0;
@@ -62,6 +63,7 @@ struct Runtime {
    unsigned root_data_mode = 0;
    bool repeat_dispatch = false;
    bool direct_dispatch = false;
+   bool inspect_image_padding = false;
    bool color_clear = false;
    bool graphics_shader = false;
    bool graphics_draw = false;
@@ -90,6 +92,7 @@ struct Probe {
    unsigned root_data_mode = 0;
    bool repeat_dispatch = false;
    bool direct_dispatch = false;
+   bool inspect_image_padding = false;
    bool color_clear = false;
    bool graphics_shader = false;
    bool graphics_draw = false;
@@ -209,7 +212,29 @@ HRESULT CALLBACK allocate(HANDLE handle, D3DDDICB_ALLOCATE *request)
    call.pAllocationInfo = request->pAllocationInfo;
    call.Flags.NonSecure = 1;
    call.Flags.CreateResource = request->hResource != nullptr;
+   // Only the optional guard inspection run needs direct access to the
+   // image backing. Verify the original request in both runs, and keep
+   // the normal path identical to the UMD request.
+   VIOGPU_WDDM_ALLOCATION_INFO diagnostic{};
+   D3DDDI_ALLOCATIONINFO inspected{};
+   if (runtime.color_resource && request->hResource == runtime.color_resource) {
+      if (call.NumAllocations != 1 || !call.pAllocationInfo ||
+          !call.pAllocationInfo->pPrivateDriverData ||
+          call.pAllocationInfo->PrivateDriverDataSize != sizeof(diagnostic))
+         return E_INVALIDARG;
+      diagnostic = *static_cast<const VIOGPU_WDDM_ALLOCATION_INFO *>(call.pAllocationInfo->pPrivateDriverData);
+      if (diagnostic.Flags != VIOGPU_WDDM_ALLOCATION_NATIVE)
+         return E_INVALIDARG;
+      if (runtime.inspect_image_padding) {
+         diagnostic.Flags |= VIOGPU_WDDM_ALLOCATION_CPU_VISIBLE;
+         inspected = *call.pAllocationInfo;
+         inspected.pPrivateDriverData = &diagnostic;
+         call.pAllocationInfo = &inspected;
+      }
+   }
    const HRESULT status = kmt_status(device.adapter.runtime->dispatch.CreateAllocation(&call));
+   if (call.pAllocationInfo == &inspected)
+      request->pAllocationInfo->hAllocation = inspected.hAllocation;
    if (call.hResource)
       runtime.resources.emplace(request->hResource,
          Runtime::ResourceHandles{call.hResource, call.pAllocationInfo[0].hAllocation});
@@ -1220,6 +1245,7 @@ bool test_adapter(const tu_wddm_adapter_info *identity, void *opaque)
    runtime.root_data_mode = probe.root_data_mode;
    runtime.repeat_dispatch = probe.repeat_dispatch;
    runtime.direct_dispatch = probe.direct_dispatch;
+   runtime.inspect_image_padding = probe.inspect_image_padding;
    runtime.color_clear = probe.color_clear;
    runtime.graphics_shader = probe.graphics_shader;
    runtime.graphics_draw = probe.graphics_draw;
@@ -1257,64 +1283,79 @@ int main(int argc, char **argv)
    for (int i = 1; i < argc; ++i) {
       if (!std::strcmp(argv[i], "--buffer-alias"))
          probe.buffer_alias = true;
-      if (!std::strcmp(argv[i], "--buffer-alias-batch"))
+      else if (!std::strcmp(argv[i], "--buffer-alias-batch"))
          probe.buffer_alias = probe.split_alias_copies = true;
-      if (!std::strcmp(argv[i], "--buffer-alias-shared"))
+      else if (!std::strcmp(argv[i], "--buffer-alias-shared"))
          probe.buffer_alias = probe.shared_alias_copy = true;
-      if (!std::strcmp(argv[i], "--buffer-alias-barriers"))
+      else if (!std::strcmp(argv[i], "--buffer-alias-barriers"))
          probe.buffer_alias = probe.shared_alias_copy = probe.barrier_alias_copy = true;
-      if (!std::strcmp(argv[i], "--heap-only"))
+      else if (!std::strcmp(argv[i], "--heap-only"))
          probe.heap_only = true;
-      if (!std::strcmp(argv[i], "--poll"))
+      else if (!std::strcmp(argv[i], "--poll"))
          probe.use_events = false;
-      if (!std::strcmp(argv[i], "--measure"))
+      else if (!std::strcmp(argv[i], "--measure"))
          probe.measure = true;
-      if (!std::strcmp(argv[i], "--compute-small"))
+#ifdef DROIDVM_EXPERIMENTAL_COMPUTE
+      else if (!std::strcmp(argv[i], "--compute-small"))
          probe.small_grid = true;
-      if (!std::strcmp(argv[i], "--compute-variant"))
+      else if (!std::strcmp(argv[i], "--compute-variant"))
          probe.variant_shader = true;
-      if (!std::strcmp(argv[i], "--compute-root-constants"))
+      else if (!std::strcmp(argv[i], "--compute-root-constants"))
          probe.root_data_mode = 1;
-      if (!std::strcmp(argv[i], "--compute-cbv"))
+      else if (!std::strcmp(argv[i], "--compute-cbv"))
          probe.root_data_mode = 2;
-      if (!std::strcmp(argv[i], "--compute-cbv-table")) {
+      else if (!std::strcmp(argv[i], "--compute-cbv-table")) {
          probe.root_data_mode = 3;
          probe.descriptor_table = true;
       }
-      if (!std::strcmp(argv[i], "--compute-descriptor-table"))
+      else if (!std::strcmp(argv[i], "--compute-descriptor-table"))
          probe.descriptor_table = true;
-      if (!std::strcmp(argv[i], "--compute-bounded"))
+      else if (!std::strcmp(argv[i], "--compute-bounded"))
          probe.bounded_view = true;
-      if (!std::strcmp(argv[i], "--compute-repeat"))
+      else if (!std::strcmp(argv[i], "--compute-repeat"))
          probe.repeat_dispatch = true;
-      if (!std::strcmp(argv[i], "--compute-direct"))
+      else if (!std::strcmp(argv[i], "--compute-direct"))
          probe.direct_dispatch = true;
-      if (!std::strcmp(argv[i], "--color-clear"))
+      else if (!std::strcmp(argv[i], "--inspect-image-padding"))
+         probe.inspect_image_padding = true;
+      else if (!std::strcmp(argv[i], "--color-clear"))
          probe.color_clear = true;
-      if (!std::strcmp(argv[i], "--graphics-shader"))
+      else if (!std::strcmp(argv[i], "--graphics-shader"))
          probe.graphics_shader = true;
-      if (!std::strcmp(argv[i], "--graphics-draw"))
+      else if (!std::strcmp(argv[i], "--graphics-draw"))
          probe.graphics_draw = true;
-      if (!std::strcmp(argv[i], "--graphics-residency")) {
+      else if (!std::strcmp(argv[i], "--graphics-residency")) {
          probe.graphics_draw = true;
          probe.residency = true;
       }
-      if (!std::strcmp(argv[i], "--bgra"))
+      else if (!std::strcmp(argv[i], "--bgra"))
          probe.bgra = true;
-      if (!std::strcmp(argv[i], "--packed-color"))
+      else if (!std::strcmp(argv[i], "--packed-color"))
          probe.packed_color = true;
-      if (!std::strcmp(argv[i], "--padded-color-readback"))
+      else if (!std::strcmp(argv[i], "--padded-color-readback"))
          probe.padded_color_readback = true;
-      if (!std::strcmp(argv[i], "--repeat-packed-color")) {
+      else if (!std::strcmp(argv[i], "--repeat-packed-color")) {
          probe.color_clear = true;
          probe.bgra = true;
          probe.packed_color = true;
          repetitions = 16;
       }
-      if (!std::strcmp(argv[i], "--graphics-indexed") || !std::strcmp(argv[i], "--graphics-indexed32")) {
+      else if (!std::strcmp(argv[i], "--graphics-indexed") || !std::strcmp(argv[i], "--graphics-indexed32")) {
          probe.graphics_draw = true;
          probe.index_stride = !std::strcmp(argv[i], "--graphics-indexed32") ? 4 : 2;
       }
+#endif
+      else {
+         std::fprintf(stderr, "Unsupported option for this DDI probe build: %s\n", argv[i]);
+         FreeLibrary(module);
+         return 2;
+      }
+   }
+   if (probe.inspect_image_padding && ((!probe.color_clear && !probe.graphics_draw) ||
+                                       probe.graphics_shader || probe.heap_only)) {
+      std::fputs("Image padding inspection requires a color clear or draw\n", stderr);
+      FreeLibrary(module);
+      return 2;
    }
    if (probe.buffer_alias && (probe.heap_only || probe.measure || argc != 2)) {
       std::fputs("A buffer-alias option must be the sole option for the native copy-profile DLL\n", stderr);

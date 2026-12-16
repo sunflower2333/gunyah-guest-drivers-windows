@@ -195,7 +195,7 @@ inline HRESULT free_allocation(Device &device, Allocation &allocation)
 }
 
 inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
-                        HANDLE runtime_resource, Allocation **output)
+                        HANDLE runtime_resource, Allocation **output, bool cpu_visible = true)
 {
    HRESULT status = open_domain(device);
    if (FAILED(status))
@@ -243,7 +243,10 @@ inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
    data.Header = {VIOGPU_WDDM_ABI_MAGIC, VIOGPU_WDDM_ABI_VERSION, sizeof(data), 0};
    data.Size = bytes;
    data.Alignment = native_page;
-   data.Flags = VIOGPU_WDDM_ALLOCATION_NATIVE | VIOGPU_WDDM_ALLOCATION_CPU_VISIBLE;
+   // Internal command and shader uploads retain CPU access by default. Resource
+   // heaps must preserve the caller's CPU-page property in the kernel request.
+   data.Flags = VIOGPU_WDDM_ALLOCATION_NATIVE |
+      (cpu_visible ? VIOGPU_WDDM_ALLOCATION_CPU_VISIBLE : 0);
    data.RequestedIova = address;
    data.ContextId = domain.ContextId;
    data.ExpectedResetGeneration = domain.ResetGeneration;

@@ -10,8 +10,9 @@ static_assert(std::is_same_v<decltype(&destroy_heap), PFND3D12DDI_DESTROYHEAPAND
 namespace {
 struct Fake {
    std::map<D3DKMT_HANDLE, std::vector<uint32_t>> memory;
+   std::map<D3DKMT_HANDLE, uint32_t> flags;
    D3DKMT_HANDLE next = 1;
-   unsigned allocated = 0, released = 0, associated = 0, errors = 0;
+   unsigned allocated = 0, released = 0, associated = 0, errors = 0, locks = 0;
    bool fail_page_in = false, fail_release = false;
 };
 void CALLBACK error(D3D10DDI_HRTDEVICE handle, HRESULT) { ++static_cast<Fake *>(handle.handle)->errors; }
@@ -24,6 +25,7 @@ HRESULT CALLBACK allocate_memory(HANDLE handle, D3DDDICB_ALLOCATE *request)
    const auto *info = static_cast<const VIOGPU_WDDM_ALLOCATION_INFO *>(allocation.pPrivateDriverData);
    allocation.hAllocation = fake.next++;
    fake.memory.emplace(allocation.hAllocation, std::vector<uint32_t>(info->Size / 4));
+   fake.flags.emplace(allocation.hAllocation, info->Flags);
    request->hKMResource = request->hResource ? allocation.hAllocation : 0;
    fake.associated += request->hResource != nullptr;
    ++fake.allocated;
@@ -36,6 +38,7 @@ HRESULT CALLBACK release_memory(HANDLE handle, const D3DDDICB_DEALLOCATE *reques
       return E_ACCESSDENIED;
    if (request->NumAllocations != 1 || !request->HandleList || !fake.memory.erase(request->HandleList[0]))
       return E_INVALIDARG;
+   fake.flags.erase(request->HandleList[0]);
    ++fake.released;
    return S_OK;
 }
@@ -52,7 +55,11 @@ HRESULT CALLBACK make_resident(HANDLE handle, D3DDDI_MAKERESIDENT *)
 HRESULT CALLBACK evict_memory(HANDLE, D3DDDICB_EVICT *) { return S_OK; }
 HRESULT CALLBACK map_memory(HANDLE handle, D3DDDICB_LOCK2 *request)
 {
-   auto &memory = static_cast<Fake *>(handle)->memory;
+   auto &fake = *static_cast<Fake *>(handle);
+   ++fake.locks;
+   if (!(fake.flags[request->hAllocation] & VIOGPU_WDDM_ALLOCATION_CPU_VISIBLE))
+      return E_ACCESSDENIED;
+   auto &memory = fake.memory;
    const auto found = memory.find(request->hAllocation);
    if (found == memory.end())
       return E_INVALIDARG;
@@ -153,6 +160,25 @@ int main()
    destroy_heap(handle, heap, resource);
    check(!device.heaps && device.allocations.empty() && fake.memory.empty() && fake.allocated == fake.released,
          "committed and individual allocations balanced");
+   desc.CPUPageProperty = D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+   desc.ByteSize = heap_alignment;
+   check(create_heap(handle, &desc, heap, {}, nullptr, nullptr, {}) == S_OK &&
+         fake.flags.at(device.heaps->allocation->handle) == VIOGPU_WDDM_ALLOCATION_NATIVE,
+         "GPU-only independent heap omits CPU-visible allocation flag");
+   const auto prior_locks = fake.locks;
+   map = reinterpret_cast<void *>(1);
+   check(map_heap(handle, heap, &map) == DXGI_ERROR_INVALID_CALL && !map && fake.locks == prior_locks,
+         "GPU-only independent heap rejects mapping before kernel lock");
+   destroy_heap(handle, heap, {});
+   desc.ByteSize = UINT64_MAX;
+   check(create_heap(handle, &desc, heap, {resource_slot}, &buffer, nullptr, resource) == S_OK &&
+         fake.flags.at(device.heaps->allocation->handle) == VIOGPU_WDDM_ALLOCATION_NATIVE,
+         "GPU-only committed resource omits CPU-visible allocation flag");
+   check(map_heap(handle, heap, &map) == DXGI_ERROR_INVALID_CALL && !map && fake.locks == prior_locks,
+         "GPU-only committed resource rejects mapping before kernel lock");
+   destroy_heap(handle, heap, resource);
+   check(!device.heaps && device.allocations.empty() && fake.memory.empty() && fake.flags.empty() &&
+         fake.allocated == fake.released, "GPU-only heaps release all kernel allocations");
    // Mixed alignment must preserve small gaps and failed residency must
    // restore the previous first-fit search position.
    Allocation *pages[64]{};
@@ -160,6 +186,7 @@ int main()
    for (unsigned i = 0; i < 64; ++i)
       check(allocate(device, heap_alignment, heap_alignment, nullptr, &pages[i]) == S_OK &&
             pages[i]->address == base + i * heap_alignment &&
+            fake.flags.at(pages[i]->handle) == (VIOGPU_WDDM_ALLOCATION_NATIVE | VIOGPU_WDDM_ALLOCATION_CPU_VISIBLE) &&
             device.packed_bytes == (i + 1) * heap_alignment, "packed allocation");
    check(free_allocation(device, *pages[3]) == S_OK && device.packed_bytes == 3 * heap_alignment,
          "rewind to released heap");

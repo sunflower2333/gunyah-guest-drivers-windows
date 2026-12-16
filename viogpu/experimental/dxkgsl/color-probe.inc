@@ -52,8 +52,10 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
    Storage read_heap = storage(read_sizes.Heap), read_resource = storage(read_sizes.Resource);
    D3D12DDI_HHEAP rt_h{rt_heap.data()}, read_h{read_heap.data()};
    D3D12DDI_HRESOURCE rt_res{rt_resource.data()}, read_res{read_resource.data()};
+   runtime.color_resource = &rt_resource;
    const HRESULT rt_status = core.pfnCreateHeapAndResource(device, &image_desc, rt_h, {&rt_resource},
                                                             &image, nullptr, rt_res);
+   runtime.color_resource = nullptr;
    const HRESULT read_status = core.pfnCreateHeapAndResource(device, &read_desc, read_h, {&read_resource},
                                                               &buffer, nullptr, read_res);
    D3D12DDI_SUBRESOURCE_INFO image_layout{}, buffer_layout{};
@@ -138,6 +140,12 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
                static_cast<unsigned long>(rtv_status), static_cast<unsigned long>(queue_status),
                static_cast<unsigned long>(list_status), static_cast<unsigned long long>(info.ResourceDataSize));
 
+   void *unexpected = nullptr;
+   const HRESULT map_status = SUCCEEDED(rt_status) ? core.pfnMapHeap(device, rt_h, &unexpected) : E_FAIL;
+   if (map_status == S_OK)
+      core.pfnUnmapHeap(device, rt_h);
+   const bool map_rejected = map_status == DXGI_ERROR_INVALID_CALL && !unexpected;
+   std::printf("Color target map_rejected=%u inspect_image_padding=%u\n", map_rejected, runtime.inspect_image_padding);
    bool source_pixels = false;
    auto image_map = [&](bool seed) {
       const auto it = runtime.resources.find(&rt_resource);
@@ -175,7 +183,8 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
        SUCCEEDED(copied_rtv_status) && core.pfnCopyDescriptors && core.pfnCopyDescriptorsSimple &&
        SUCCEEDED(queue_status) && SUCCEEDED(list_status) && info.ResourceDataSize == 65536 &&
        info.ResourceDataAlignment == 65536 && format_valid && handle_valid && layout_valid &&
-       (!runtime.index_stride || index_address > index_offset) && image_map(true)) {
+       (!runtime.index_stride || index_address > index_offset) && map_rejected &&
+       (!runtime.inspect_image_padding || image_map(true))) {
       void *map = nullptr;
       if (SUCCEEDED(core.pfnMapHeap(device, read_h, &map)) && map) {
          std::fill_n(static_cast<uint32_t *>(map), buffer_size / 4, guard);
@@ -358,17 +367,20 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
             std::printf("Read first=0x%08x second_out=0x%08x second_in=0x%08x\n", pixels[first / 4],
                         pixels[second / 4], pixels[(second + 2 * read_pitch + 3 * 4) / 4]);
             core.pfnUnmapHeap(device, read_h);
-            image_padding = image_map(false);
+            if (runtime.inspect_image_padding)
+               image_padding = image_map(false);
          }
       }
    }
    const unsigned batches = runtime.graphics_draw ? 3 : 4;
-   const bool pass = full && partial && padding && image_padding && source_pixels &&
+   const bool pass = full && partial && padding &&
+                     (!runtime.inspect_image_padding || (image_padding && source_pixels)) &&
                      physical.rendered == batches && physical.retired == batches;
    std::printf("Color metadata format=0x%x sample_levels=%u KMT_allocation=%u DXGI_format=%u\n",
                format_support, levels, handle_valid, static_cast<unsigned>(image.Format));
-   std::printf("Color readback full=%u partial=%u read_padding=%u image_padding=%u renders=%u retired=%u pass=%u\n",
-               full, partial, padding, image_padding, physical.rendered, physical.retired, pass);
+   std::printf("Color readback full=%u partial=%u read_padding=%u image_padding=%s renders=%u retired=%u pass=%u\n",
+               full, partial, padding, runtime.inspect_image_padding ? (image_padding ? "1" : "0") : "unmapped",
+               physical.rendered, physical.retired, pass);
    std::printf("Color indirect_bytes=%u width=%u image_pitch=%u read_pitch=%u\n",
                physical.last_indirect_bytes, width, image_pitch, read_pitch);
    if (SUCCEEDED(list_status))

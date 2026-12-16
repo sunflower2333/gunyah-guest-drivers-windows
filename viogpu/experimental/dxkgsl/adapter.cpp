@@ -378,7 +378,7 @@ HRESULT APIENTRY create_heap(D3D12DDI_HDEVICE handle, const D3D12DDIARG_CREATEHE
          device, nullptr, desc->CPUPageProperty != D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE}); }
       catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
       Allocation *allocation = nullptr;
-      const HRESULT status = allocate(*device, desc->ByteSize, heap_alignment, nullptr, &allocation);
+      const HRESULT status = allocate(*device, desc->ByteSize, heap_alignment, nullptr, &allocation, storage->cpu_visible);
       if (FAILED(status))
          return status;
       storage->allocation = allocation;
@@ -411,7 +411,7 @@ HRESULT APIENTRY create_heap(D3D12DDI_HDEVICE handle, const D3D12DDIARG_CREATEHE
       device, nullptr, desc->CPUPageProperty != D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE}); }
    catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
    Allocation *allocation = nullptr;
-   const HRESULT status = allocate(*device, bytes, heap_alignment, runtime_resource.handle, &allocation);
+   const HRESULT status = allocate(*device, bytes, heap_alignment, runtime_resource.handle, &allocation, storage->cpu_visible);
    if (FAILED(status))
       return status;
    if (resource->Flags & D3D12DDI_RESOURCE_FLAG_0022_UNORDERED_ACCESS)
