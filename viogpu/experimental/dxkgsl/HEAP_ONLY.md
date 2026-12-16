@@ -27,9 +27,15 @@ never opens a KMT or GPU device. It checks independent allocation association,
 duplicate/foreign/stale handles, nested map, mismatched destroy, residency
 failure rollback, failed release retention and committed-path association and
 cleanup. The two callback function pointer signatures are checked against the
-WDK typedefs. The expected result is 16 checks, zero failures, four allocation
-releases and four deliberately reported callback errors. Windows execution is
-still required; cross-compilation alone does not establish the result.
+WDK typedefs. The allocator tracks the contiguous occupied range from the start of the
+GPU virtual address space. Adjacent allocations append using a map insertion
+hint. Releasing a heap rewinds the search to the first possible gap. A smaller
+allocation can still reuse padding left by a larger alignment.
+
+The fixture covers 64 adjacent heaps, failed residency while reusing a gap,
+mixed 4 KiB and 64 KiB alignment, domain exhaustion and reverse cleanup.
+It expects 153 checks, zero failures, 73 releases and four deliberate
+callback errors.
 
 `DxKgslRuntimeQueue1201.exe --heap-only`, alongside the candidate DLL, performs
 actual callback/KMT allocation of 64 KiB and 128 KiB heaps. It verifies nested

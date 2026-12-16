@@ -51,6 +51,9 @@ struct Device {
    uint32_t gmem_bytes;
    std::mutex mutex;
    std::map<uint64_t, Allocation> allocations;
+   // Bytes continuously occupied from VaStart. No alignment gap can be
+   // skipped here since a later smaller request may fit in that gap.
+   uint64_t packed_bytes = 0;
    RenderTargetHeap *render_target_heaps = nullptr;
    BufferDescriptorHeap *buffer_descriptor_heaps = nullptr;
    Heap *heaps = nullptr;
@@ -184,6 +187,9 @@ inline HRESULT free_allocation(Device &device, Allocation &allocation)
       if (FAILED(status))
          return status;
    }
+   const uint64_t offset = allocation.address - device.domain.native.VaStart;
+   if (offset < device.packed_bytes)
+      device.packed_bytes = offset;
    device.allocations.erase(allocation.address);
    return S_OK;
 }
@@ -198,12 +204,21 @@ inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
    if (FAILED(status))
       return status;
    const auto &domain = device.domain.native;
-   uint64_t address = domain.VaStart;
-   for (auto it = device.allocations.begin();; ++it) {
+   if (!bytes || !alignment || (alignment & (alignment - 1)))
+      return E_INVALIDARG;
+   if (domain.VaSize > UINT64_MAX - domain.VaStart || device.packed_bytes > domain.VaSize)
+      return E_OUTOFMEMORY;
+   const uint64_t end = domain.VaStart + domain.VaSize;
+   uint64_t address = domain.VaStart + device.packed_bytes;
+   // Packed heaps append without walking the entire map. After a release,
+   // restart at the first possible hole, retaining first-fit placement.
+   auto it = device.allocations.empty() || device.allocations.rbegin()->first < address
+      ? device.allocations.end() : device.allocations.lower_bound(address);
+   for (;; ++it) {
       if (address > UINT64_MAX - (alignment - 1))
          return E_OUTOFMEMORY;
       address = (address + alignment - 1) & ~(alignment - 1);
-      const uint64_t limit = it == device.allocations.end() ? domain.VaStart + domain.VaSize : it->first;
+      const uint64_t limit = it == device.allocations.end() ? end : it->first;
       if (address <= limit && bytes <= limit - address)
          break;
       if (it == device.allocations.end())
@@ -212,7 +227,15 @@ inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
    }
    Allocation *allocation;
    try {
-      allocation = &device.allocations.emplace(address, Allocation{address, bytes, runtime_resource}).first->second;
+      allocation = &device.allocations.emplace_hint(it, address, Allocation{address, bytes, runtime_resource})->second;
+      if (address == domain.VaStart + device.packed_bytes) {
+         device.packed_bytes += bytes;
+         // A newly filled hole may connect to an existing run of heaps.
+         while (it != device.allocations.end() && it->first == domain.VaStart + device.packed_bytes) {
+            device.packed_bytes += it->second.bytes;
+            ++it;
+         }
+      }
    } catch (const std::bad_alloc &) {
       return E_OUTOFMEMORY;
    }

@@ -153,6 +153,38 @@ int main()
    destroy_heap(handle, heap, resource);
    check(!device.heaps && device.allocations.empty() && fake.memory.empty() && fake.allocated == fake.released,
          "committed and individual allocations balanced");
+   // Mixed alignment must preserve small gaps and failed residency must
+   // restore the previous first-fit search position.
+   Allocation *pages[64]{};
+   const auto base = context.native.VaStart;
+   for (unsigned i = 0; i < 64; ++i)
+      check(allocate(device, heap_alignment, heap_alignment, nullptr, &pages[i]) == S_OK &&
+            pages[i]->address == base + i * heap_alignment &&
+            device.packed_bytes == (i + 1) * heap_alignment, "packed allocation");
+   check(free_allocation(device, *pages[3]) == S_OK && device.packed_bytes == 3 * heap_alignment,
+         "rewind to released heap");
+   fake.fail_page_in = true;
+   check(allocate(device, heap_alignment, heap_alignment, nullptr, &pages[3]) == E_OUTOFMEMORY &&
+         device.packed_bytes == 3 * heap_alignment, "failed residency reopens hole");
+   fake.fail_page_in = false;
+   check(allocate(device, heap_alignment, heap_alignment, nullptr, &pages[3]) == S_OK &&
+         pages[3]->address == base + 3 * heap_alignment && device.packed_bytes == 64 * heap_alignment,
+         "refill joins allocated suffix");
+   Allocation *small = nullptr, *large = nullptr, *gap = nullptr;
+   check(allocate(device, native_page, native_page, nullptr, &small) == S_OK &&
+         allocate(device, heap_alignment, heap_alignment, nullptr, &large) == S_OK &&
+         allocate(device, heap_alignment - native_page, native_page, nullptr, &gap) == S_OK &&
+         gap->address == small->address + native_page && large->address == base + 65 * heap_alignment &&
+         device.packed_bytes == 66 * heap_alignment, "alignment gap remains available");
+   check(allocate(device, context.native.VaSize, heap_alignment, nullptr, &gap) == E_OUTOFMEMORY,
+         "no space beyond domain");
+   while (!device.allocations.empty()) {
+      const HRESULT status = free_allocation(device, device.allocations.rbegin()->second);
+      check(status == S_OK, "reverse cleanup");
+      if (FAILED(status)) break;
+   }
+   check(!device.packed_bytes && fake.memory.empty() && fake.allocated == fake.released,
+         "all heap addresses and allocations reclaimed");
    std::printf("Independent heap WDK contract checks=%u failures=%u allocated=%u released=%u expected_errors=%u\n",
                checks, failures, fake.allocated, fake.released, fake.errors);
    return failures ? 1 : 0;
