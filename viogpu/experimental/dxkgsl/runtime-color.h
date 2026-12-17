@@ -93,26 +93,79 @@ struct ColorCopySurface {
    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 };
 
-inline ColorCopySurface color_copy_surface(const D3D12DDIARG_BUFFER_PLACEMENT *placement,
-                                            D3D12DDIARG_PLACED_RESOURCE layout)
+inline ColorCopySurface color_copy_surface(Resource *res, uint64_t offset, D3D12DDIARG_PLACED_RESOURCE layout)
 {
-   if (!placement)
+   if (!res || !res->heap || !res->heap->allocation)
       return {};
-   const auto &base = placement->BaseAddress.UMD;
-   auto *res = static_cast<Resource *>(base.hResource.pDrvPrivate);
-   if (!res)
+   const auto &backing = *res->heap->allocation;
+   if (res->offset > backing.bytes || res->bytes > backing.bytes - res->offset ||
+       !backing.address || res->offset > UINT64_MAX - backing.address)
       return {};
-   if (layout.Layout == D3D12DDI_RL_SELECT_SUBRESOURCE && res->pitch && !base.Offset)
+   if (layout.Layout == D3D12DDI_RL_SELECT_SUBRESOURCE && res->pitch && !offset)
       return {res, 0, res->width, res->height, res->pitch, res->format};
    if (layout.Layout != D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED || !layout.pLayout || res->pitch ||
-       base.Offset % 512 || base.Offset > res->bytes)
+       offset % 512 || offset > res->bytes)
       return {};
    const auto &p = *static_cast<const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT *>(layout.pLayout);
    if (!supported_color_format(p.Format) || !p.PhysicalWidth || !p.PhysicalHeight ||
        p.PhysicalDepth != 1 || p.Pitch % 256 || p.PhysicalWidth > p.Pitch / 4 ||
-       uint64_t(p.Pitch) * (p.PhysicalHeight - 1) + uint64_t(p.PhysicalWidth) * 4 > res->bytes - base.Offset)
+       uint64_t(p.Pitch) * (p.PhysicalHeight - 1) + uint64_t(p.PhysicalWidth) * 4 > res->bytes - offset)
       return {};
-   return {res, base.Offset, p.PhysicalWidth, p.PhysicalHeight, p.Pitch, p.Format};
+   return {res, offset, p.PhysicalWidth, p.PhysicalHeight, p.Pitch, p.Format};
+}
+
+// Both handles are resolved under the device lock. All offsets in a
+// footprint and box are relative to the logical resource, including aliases.
+inline HRESULT append_color_copy(RuntimeList &list, const ColorCopySurface &to, UINT x, UINT y, UINT z,
+                                 const ColorCopySurface &from, const D3D12DDI_BOX *box)
+{
+   if (list.closed || !from.resource || !to.resource || from.format != to.format || z ||
+       from.resource->heap->device != list.device || to.resource->heap->device != list.device ||
+       from.resource->heap->allocation == to.resource->heap->allocation)
+      return E_INVALIDARG;
+   const D3D12DDI_BOX region = box ? *box :
+      D3D12DDI_BOX{0, 0, 0, static_cast<LONG>(from.width), static_cast<LONG>(from.height), 1};
+   if (region.Front || region.Back != 1 || region.Left < 0 || region.Top < 0 ||
+       region.Right < region.Left || region.Bottom < region.Top ||
+       static_cast<UINT>(region.Right) > from.width || static_cast<UINT>(region.Bottom) > from.height ||
+       x > to.width || y > to.height ||
+       static_cast<UINT>(region.Right - region.Left) > to.width - x ||
+       static_cast<UINT>(region.Bottom - region.Top) > to.height - y)
+      return E_INVALIDARG;
+   const uint64_t row_bytes = uint64_t(region.Right - region.Left) * 4;
+   const UINT height = static_cast<UINT>(region.Bottom - region.Top);
+   if (!row_bytes || !height)
+      return S_OK;
+
+   // Only collapse a rectangle when both strides equal the visible width.
+   // Copying either row's padding can overwrite unrelated readback data.
+   const bool contiguous = row_bytes == from.pitch && row_bytes == to.pitch;
+   const UINT packets = contiguous ? 1 : height;
+   const uint64_t bytes = contiguous ? row_bytes * height : row_bytes;
+   auto *source = from.resource->heap->allocation;
+   auto *destination = to.resource->heap->allocation;
+   BufferRange src{source->address + from.resource->offset, from.resource->bytes,
+                   from.offset + uint64_t(region.Top) * from.pitch + uint64_t(region.Left) * 4};
+   BufferRange dst{destination->address + to.resource->offset, to.resource->bytes,
+                   to.offset + uint64_t(y) * to.pitch + uint64_t(x) * 4};
+   const size_t start = list.copies.size();
+   if (packets > list.copies.max_size() - start)
+      return E_OUTOFMEMORY;
+   try {
+      list.copies.resize(start + packets, RecordedCopy{source, destination, {}});
+      for (UINT row = 0; row < packets; ++row) {
+         if (!encode_buffer_copy(src, dst, bytes, list.copies[start + row].commands)) {
+            list.copies.resize(start);
+            return E_INVALIDARG;
+         }
+         src.offset += from.pitch;
+         dst.offset += to.pitch;
+      }
+   } catch (const std::bad_alloc &) {
+      return E_OUTOFMEMORY;
+   }
+   list.allow_copy_merge = false;
+   return S_OK;
 }
 
 inline void APIENTRY record_color_copy(D3D12DDI_HCOMMANDLIST handle,
@@ -122,46 +175,17 @@ inline void APIENTRY record_color_copy(D3D12DDI_HCOMMANDLIST handle,
    auto *list = static_cast<RuntimeList *>(handle.pDrvPrivate);
    if (!list || FAILED(list->status))
       return;
-   const auto from = color_copy_surface(src, src_layout);
-   const auto to = color_copy_surface(dst, dst_layout);
-   if (list->closed || !from.resource || !to.resource || from.format != to.format || z ||
-       from.resource->heap->device != list->device || to.resource->heap->device != list->device ||
-       from.resource->heap->allocation == to.resource->heap->allocation) {
-      list_error(*list, E_INVALIDARG);
-      return;
+   HRESULT status = E_INVALIDARG;
+   if (src && dst) {
+      const std::lock_guard<std::mutex> lock(list->device->mutex);
+      const auto &s = src->BaseAddress.UMD;
+      const auto &d = dst->BaseAddress.UMD;
+      const auto from = color_copy_surface(find_resource(*list->device, s.hResource.pDrvPrivate), s.Offset, src_layout);
+      const auto to = color_copy_surface(find_resource(*list->device, d.hResource.pDrvPrivate), d.Offset, dst_layout);
+      status = append_color_copy(*list, to, x, y, z, from, box);
    }
-   const D3D12DDI_BOX region = box ? *box :
-      D3D12DDI_BOX{0, 0, 0, static_cast<LONG>(from.width), static_cast<LONG>(from.height), 1};
-   if (region.Front || region.Back != 1 || region.Left < 0 || region.Top < 0 ||
-       region.Right < region.Left || region.Bottom < region.Top ||
-       static_cast<UINT>(region.Right) > from.width || static_cast<UINT>(region.Bottom) > from.height ||
-       x > to.width || y > to.height ||
-       static_cast<UINT>(region.Right - region.Left) > to.width - x ||
-       static_cast<UINT>(region.Bottom - region.Top) > to.height - y) {
-      list_error(*list, E_INVALIDARG);
-      return;
-   }
-   const uint64_t row_bytes = uint64_t(region.Right - region.Left) * 4;
-   const UINT height = static_cast<UINT>(region.Bottom - region.Top);
-   if (!row_bytes || !height)
-      return;
-   auto *source = from.resource->heap->allocation;
-   auto *destination = to.resource->heap->allocation;
-   try {
-      for (UINT row = 0; row < height; ++row) {
-         const uint64_t src_offset = from.offset + uint64_t(region.Top + row) * from.pitch + uint64_t(region.Left) * 4;
-         const uint64_t dst_offset = to.offset + uint64_t(y + row) * to.pitch + uint64_t(x) * 4;
-         RecordedCopy copy{source, destination, {}};
-         if (!encode_buffer_copy({source->address, from.resource->bytes, src_offset},
-                                 {destination->address, to.resource->bytes, dst_offset}, row_bytes, copy.commands)) {
-            list_error(*list, E_INVALIDARG);
-            return;
-         }
-         list->copies.push_back(copy);
-      }
-   } catch (const std::bad_alloc &) {
-      list_error(*list, E_OUTOFMEMORY);
-   }
+   if (FAILED(status))
+      list_error(*list, status);
 }
 
 inline void APIENTRY record_resource_copy(D3D12DDI_HCOMMANDLIST handle, D3D12DDI_HRESOURCE dst,
@@ -170,35 +194,23 @@ inline void APIENTRY record_resource_copy(D3D12DDI_HCOMMANDLIST handle, D3D12DDI
    auto *list = static_cast<RuntimeList *>(handle.pDrvPrivate);
    if (!list || FAILED(list->status))
       return;
-   bool buffer = false;
-   HRESULT status = S_OK;
+   HRESULT status = E_INVALIDARG;
    {
-      // Resource handles are opaque UMD slots. Validate them against this
-      // device while holding the same lock used by resource destruction before
-      // reading any fields or entering the texture recording path.
       const std::lock_guard<std::mutex> lock(list->device->mutex);
-      const auto *from = find_resource(*list->device, src.pDrvPrivate);
-      const auto *to = find_resource(*list->device, dst.pDrvPrivate);
-      if (!from || !to || from->bytes != to->bytes || from->pitch != to->pitch ||
-          (from->pitch && (from->width != to->width || from->height != to->height))) {
-         status = E_INVALIDARG;
-      } else if (!from->pitch) {
-         buffer = true;
-      } else {
-         const D3D12DDIARG_BUFFER_PLACEMENT from_base{{{src, 0}}}, to_base{{{dst, 0}}};
-         const D3D12DDIARG_PLACED_RESOURCE image{D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr};
-         record_color_copy(handle, &to_base, image, 0, 0, 0, &from_base, image, nullptr);
-         return;
+      auto *from = find_resource(*list->device, src.pDrvPrivate);
+      auto *to = find_resource(*list->device, dst.pDrvPrivate);
+      if (from && to && from->bytes == to->bytes && from->pitch == to->pitch) {
+         if (!from->pitch) {
+            status = append_buffer_copy(*list, to, 0, from, 0, from->bytes, true);
+         } else if (from->width == to->width && from->height == to->height) {
+            const D3D12DDIARG_PLACED_RESOURCE image{D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr};
+            status = append_color_copy(*list, color_copy_surface(to, 0, image), 0, 0, 0,
+                                       color_copy_surface(from, 0, image), nullptr);
+         }
       }
    }
-   if (FAILED(status)) {
+   if (FAILED(status))
       list_error(*list, status);
-      return;
-   }
-   if (buffer) {
-      runtime_copy_buffer_resource(handle, dst, src);
-      return;
-   }
 }
 
-}
+} // namespace droidvm::adreno

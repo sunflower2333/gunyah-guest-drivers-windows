@@ -8,6 +8,8 @@
 
 using namespace droidvm::adreno;
 
+static_assert(std::is_same_v<decltype(&record_color_copy), PFND3D12DDI_COPYTEXTUREREGION_0003>);
+
 static_assert(std::is_same_v<decltype(&runtime_copy_buffer_resource), PFND3D12DDI_RESOURCECOPY>);
 static_assert(std::is_same_v<decltype(&record_resource_copy), PFND3D12DDI_RESOURCECOPY>);
 static_assert(std::is_same_v<decltype(&runtime_record_copy), PFND3D12DDI_COPYBUFFERREGION_0003>);
@@ -190,6 +192,42 @@ struct Fixture {
 
 int main()
 {
+   {
+      Fixture f;
+      HeapStorage a{&f.device, &f.source, false}, b{&f.device, &f.destination, true};
+      constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+      Resource texture{&a, 1024, 64, 4, 256, rgba}, readback{&b, 2048};
+      readback.offset = 1024;
+      register_resource(f.device, texture);
+      register_resource(f.device, readback);
+      const D3D12DDIARG_BUFFER_PLACEMENT src{{{{&texture}, 0}}}, dst{{{{&readback}, 512}}};
+      const D3D12DDIARG_PLACED_RESOURCE image{D3D12DDI_RL_SELECT_SUBRESOURCE, nullptr};
+      D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT foot{rgba, 64, 4, 1, 256, 1024};
+      const D3D12DDIARG_PLACED_RESOURCE linear{D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED, &foot};
+      auto list = f.list();
+      list.closed = false;
+      record_color_copy({&list}, &dst, linear, 0, 0, 0, &src, image, nullptr);
+      check(list.status == S_OK && list.copies.size() == 1 && list.copies[0].commands[1] == 256 &&
+            list.copies[0].commands[4] == f.destination.address + 1536,
+            "tight texture readback combines rows and honors the alias and footprint offsets");
+      D3D12DDI_BOX box{3, 1, 0, 11, 3, 1};
+      record_color_copy({&list}, &src, image, 5, 2, 0, &dst, linear, &box);
+      check(list.status == S_OK && list.copies.size() == 3 && list.copies[1].commands[1] == 8 &&
+            list.copies[1].commands[2] == f.destination.address + 1536 + 256 + 12 &&
+            list.copies[2].commands[4] == f.source.address + 3 * 256 + 20,
+            "partial reverse upload preserves exact row ranges");
+      auto bad = f.list();
+      bad.closed = false;
+      const D3D12DDIARG_BUFFER_PLACEMENT foreign{{{{reinterpret_cast<void *>(uintptr_t{1})}, 0}}};
+      record_color_copy({&bad}, &dst, linear, 0, 0, 0, &foreign, image, nullptr);
+      check(bad.status == E_INVALIDARG && bad.copies.empty(), "unregistered texture address rejected");
+      auto short_heap = f.list();
+      short_heap.closed = false;
+      readback.offset = f.destination.bytes - readback.bytes + 4;
+      record_color_copy({&short_heap}, &dst, linear, 0, 0, 0, &src, image, nullptr);
+      check(short_heap.status == E_INVALIDARG && short_heap.copies.empty(),
+            "logical resource must fit inside its backing allocation");
+   }
    {
       Fixture f;
       HeapStorage a{&f.device, &f.source, true}, b{&f.device, &f.destination, true};

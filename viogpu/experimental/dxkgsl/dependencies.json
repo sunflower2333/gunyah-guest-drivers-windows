@@ -5,7 +5,7 @@
     "source_files": [
       {
         "file": "adapter.cpp",
-        "sha256": "6c83215f78cacbd08c76727214d39a42321a46ddee1216263a443679088da252",
+        "sha256": "f61b887575d6c8a63e9bedfe42a3ff83608f470e91a2e118ac78743a2be1dbac",
         "allocator_r0_build_manifest_match": false,
         "heap_only_base_sha256": "6e6918a172f5d9dcf68a6dd1c175a82c6344d361d9a848687103368ea9e977e2"
       },
@@ -56,7 +56,7 @@
       },
       {
         "file": "runtime-color.h",
-        "sha256": "840bd552f803b49427cc2075a469ec9b6ffba82f3be12957414500909bfe3b41",
+        "sha256": "ea3bbf7cecfdb02afea1696c6a4696eca0a19ed48ef7bbd2fc9b61012d7fb347",
         "allocator_r0_build_manifest_match": false
       },
       {
@@ -176,7 +176,7 @@
       },
       {
         "file": "copy-batch-contract-test.cpp",
-        "sha256": "0c31e44bdb71f83668921fd081070cf0dcd0caf3b765e2363391bcb5cade65b4",
+        "sha256": "9a6fb6c9d4661f0ad502037bf70ce2dd3d91b4da98e595f662e755177f614339",
         "allocator_r0_build_manifest_match": false
       },
       {

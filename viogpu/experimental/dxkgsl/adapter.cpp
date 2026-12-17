@@ -778,7 +778,6 @@ HRESULT APIENTRY fill_table(D3D12DDI_HADAPTER handle, D3D12DDI_TABLE_TYPE type, 
       table.pfnResourceCopy = record_resource_copy;
       table.pfnClearRenderTargetView = record_clear;
       table.pfnCopyTextureRegion = record_color_copy;
-      table.pfnResourceCopy = record_resource_copy;
       table.pfnSetGraphicsRootSignature = set_graphics_root;
       table.pfnOMSetRenderTargets = set_targets;
       table.pfnRsSetViewports = set_viewports;
