@@ -591,7 +591,9 @@ inline HRESULT append_buffer_copy(RuntimeList &list, const Resource *to, uint64_
       return E_INVALIDARG;
 
    RecordedCopy copy{from->heap->allocation, to->heap->allocation, {}};
-   if (from->offset > UINT64_MAX - copy.source->address || to->offset > UINT64_MAX - copy.destination->address)
+   if (from->offset > copy.source->bytes || from->bytes > copy.source->bytes - from->offset ||
+       to->offset > copy.destination->bytes || to->bytes > copy.destination->bytes - to->offset ||
+       from->offset > UINT64_MAX - copy.source->address || to->offset > UINT64_MAX - copy.destination->address)
       return E_INVALIDARG;
    const uint64_t source_base = copy.source->address + from->offset;
    const uint64_t destination_base = copy.destination->address + to->offset;

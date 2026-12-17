@@ -278,6 +278,15 @@ int main()
             list.copies.size() == 4, "retain source gap");
       check(append_buffer_copy(list, &dst, native_page, &src, 2064, 4) == E_INVALIDARG &&
             list.copies.size() == 4, "reject invalid tail before attempting a merge");
+      for (auto *resource : {&src, &dst}) {
+         resource->offset = 4;
+         check(append_buffer_copy(list, &dst, 0, &src, 0, 4) == E_INVALIDARG &&
+               list.copies.size() == 4, "reject a logical buffer extending past its backing BO");
+         resource->offset = native_page + 4;
+         check(append_buffer_copy(list, &dst, 0, &src, 0, 4) == E_INVALIDARG &&
+               list.copies.size() == 4, "reject a buffer starting past its backing BO");
+         resource->offset = 0;
+      }
       list.closed = true;
       const D3D12DDI_HCOMMANDLIST handles[]{{&list}};
       check(execute(f.queue, 1, handles) == S_OK && f.transport.renders == 1 &&

@@ -71,7 +71,7 @@
       },
       {
         "file": "runtime-copy.h",
-        "sha256": "b6aa64644f52d34d80d97afdcedea82baf15631855d8d5120a15eeae7ce2b38b",
+        "sha256": "c53c1cf23f7d789a0f8c7f3da9fb5279ad6a39d8a6b86407d45b0fb1f83734ac",
         "allocator_r0_build_manifest_match": false,
         "heap_only_base_sha256": "839c0e045f89b16e14579fc571783c4a59274fc9f0f6f470c333d8c9eea6dbce"
       },
@@ -176,7 +176,7 @@
       },
       {
         "file": "copy-batch-contract-test.cpp",
-        "sha256": "a68bc3d821eb2847ff4d3bb6bb833a54f987b02aa17d2aca1f6cbd75c26d1bd4",
+        "sha256": "5ab5d398c3da0ac1889300e02eb6a8dfbc4fb6d84981de5ea330a18fad096409",
         "allocator_r0_build_manifest_match": false
       },
       {
