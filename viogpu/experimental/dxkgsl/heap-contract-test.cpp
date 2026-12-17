@@ -129,11 +129,17 @@ int main()
          "independent destruction releases allocation");
    check(map_heap(handle, heap, &map) == E_INVALIDARG && !map, "destroyed map rejected");
    fake.fail_page_in = true;
+   device.submitted_work_pending = true;
    check(create_heap(handle, &desc, heap, {}, nullptr, nullptr, {}) == E_OUTOFMEMORY &&
          !device.heaps && device.allocations.empty() && fake.memory.empty() && fake.allocated == fake.released,
-         "residency failure rolls allocation back");
+         "residency failure rolls new allocation back while older GPU work is pending");
    fake.fail_page_in = false;
    check(create_heap(handle, &desc, heap, {}, nullptr, nullptr, {}) == S_OK, "heap recreated after rollback");
+   const auto pending_released = fake.released;
+   check(free_allocation(device, *device.heaps->allocation) == DXGI_ERROR_WAS_STILL_DRAWING &&
+         fake.released == pending_released && device.allocations.size() == 1,
+         "normal release retains pending GPU work protection");
+   device.submitted_work_pending = false;
    fake.fail_release = true;
    destroy_heap(handle, heap, {});
    check(!device.heaps && device.allocations.size() == 1 && fake.memory.size() == 1,

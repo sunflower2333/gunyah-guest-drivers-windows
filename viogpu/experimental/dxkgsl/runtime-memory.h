@@ -152,10 +152,10 @@ inline HRESULT make_resident(Device &device, Allocation &allocation)
    return S_OK;
 }
 
-inline HRESULT free_allocation(Device &device, Allocation &allocation)
+// The caller must ensure this allocation cannot be referenced by pending work.
+// Failed creation owns a fresh allocation that has never reached a submission.
+inline HRESULT release_allocation_storage(Device &device, Allocation &allocation)
 {
-   if (device.submitted_work_pending)
-      return DXGI_ERROR_WAS_STILL_DRAWING;
    const HANDLE runtime = device.domain.runtime_device;
    if (allocation.locked) {
       D3DDDICB_UNLOCK2 unlock{allocation.handle};
@@ -192,6 +192,13 @@ inline HRESULT free_allocation(Device &device, Allocation &allocation)
       device.packed_bytes = offset;
    device.allocations.erase(allocation.address);
    return S_OK;
+}
+
+inline HRESULT free_allocation(Device &device, Allocation &allocation)
+{
+   if (device.submitted_work_pending)
+      return DXGI_ERROR_WAS_STILL_DRAWING;
+   return release_allocation_storage(device, allocation);
 }
 
 inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
@@ -263,7 +270,7 @@ inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
    if (SUCCEEDED(status))
       status = allocation->handle ? make_resident(device, *allocation) : E_FAIL;
    if (FAILED(status)) {
-      if (FAILED(free_allocation(device, *allocation)))
+      if (FAILED(release_allocation_storage(device, *allocation)))
          allocation->associated = false;
       return status;
    }
