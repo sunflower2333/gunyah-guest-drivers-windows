@@ -5,7 +5,7 @@
     "source_files": [
       {
         "file": "adapter.cpp",
-        "sha256": "f61b887575d6c8a63e9bedfe42a3ff83608f470e91a2e118ac78743a2be1dbac",
+        "sha256": "dc7fb10dadefd01ef97755613c7ab34c13f2336a62fff3d8d7080853a763e62a",
         "allocator_r0_build_manifest_match": false,
         "heap_only_base_sha256": "6e6918a172f5d9dcf68a6dd1c175a82c6344d361d9a848687103368ea9e977e2"
       },
@@ -71,7 +71,7 @@
       },
       {
         "file": "runtime-copy.h",
-        "sha256": "679648f73d230e73eca0b82252b2b5fbe7d8df88958e545b9f01680d0c038a25",
+        "sha256": "b6aa64644f52d34d80d97afdcedea82baf15631855d8d5120a15eeae7ce2b38b",
         "allocator_r0_build_manifest_match": false,
         "heap_only_base_sha256": "839c0e045f89b16e14579fc571783c4a59274fc9f0f6f470c333d8c9eea6dbce"
       },
@@ -93,7 +93,7 @@
       },
       {
         "file": "runtime-operations.h",
-        "sha256": "40ae9d09f79fb9e3b1a4154cc1319a130d1ab0377a1a3c8eb6422766e45eac47",
+        "sha256": "f81b5b25d315834893963794bfb8820d7c68637dcccf723820216d53d740971f",
         "allocator_r0_build_manifest_match": false
       },
       {
@@ -176,7 +176,7 @@
       },
       {
         "file": "copy-batch-contract-test.cpp",
-        "sha256": "9a6fb6c9d4661f0ad502037bf70ce2dd3d91b4da98e595f662e755177f614339",
+        "sha256": "a68bc3d821eb2847ff4d3bb6bb833a54f987b02aa17d2aca1f6cbd75c26d1bd4",
         "allocator_r0_build_manifest_match": false
       },
       {
@@ -202,12 +202,12 @@
       {
         "file": "build-host-operation-checks.py",
         "allocator_r0_build_manifest_match": false,
-        "sha256": "b64a985d9af9bf981bc0aa887f3a842630d01fd5ec4f71d7f713c452c066cb7c"
+        "sha256": "44ccf4ac1004a9941184c5b52140f0b97d20d5aad81d3f5dc17e9666d58ba02c"
       },
       {
         "file": "direct-dispatch-contract-test.cpp",
         "allocator_r0_build_manifest_match": false,
-        "sha256": "01e029964ce49bf74bbbc654b53a48a4e17786a46ced6a131a83b2baad6bd494"
+        "sha256": "bda158f96ce01848e3bb70a37c9c91b07486f30cff061206c8057ac0f4111046"
       }
     ]
   },

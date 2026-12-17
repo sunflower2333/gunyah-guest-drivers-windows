@@ -165,6 +165,18 @@ inline HRESULT execute_operations(RuntimeQueue &queue, const RuntimeList &list)
    GraphicsBatch batch(queue);
    size_t first = 0;
    const auto append_copies = [&](size_t last) {
+      if (last > list.copies.size() || first > last)
+         return E_INVALIDARG;
+      if (last - first > CopyBatch::page_packets) {
+         // Never span a clear, draw or dispatch with a row batch.
+         HRESULT status = batch.submit();
+         if (FAILED(status))
+            return status;
+         CopyBatch rows(queue);
+         status = rows.append(list.copies.data() + first, last - first);
+         first = last;
+         return FAILED(status) ? status : rows.submit();
+      }
       while (first < last) {
          const HRESULT status = batch.append(list.copies[first++]);
          if (FAILED(status))

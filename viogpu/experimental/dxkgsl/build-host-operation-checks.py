@@ -66,13 +66,14 @@ constexpr HRESULT E_FAIL=static_cast<HRESULT>(0x80004005u),
 inline bool SUCCEEDED(HRESULT status) { return !FAILED(status); }
 struct RuntimeQueue {
  Device*device; D3D12DDI_COMMAND_QUEUE_FLAGS flags; Allocation*command;
- Allocation*graphics_program=nullptr;
+ Allocation*graphics_program=nullptr; Allocation*row_commands=nullptr;
  std::shared_ptr<const GraphicsShader>graphics_vertex,graphics_pixel;
 };
 struct RenderReference {const Allocation*allocation; uint32_t access;};
 constexpr uint32_t VIOGPU_WDDM_REFERENCE_READ=1,VIOGPU_WDDM_REFERENCE_WRITE=2;
 HRESULT test_render(RuntimeQueue&,const RenderReference*,size_t,uint32_t);
 HRESULT submit_dispatch(RuntimeQueue&,const RecordedDispatch&);
+inline HRESULT row_command_allocation(RuntimeQueue &queue) { return queue.row_commands ? S_OK : E_OUTOFMEMORY; }
 inline HRESULT command_allocation(RuntimeQueue &queue) { return queue.command ? S_OK : E_FAIL; }
 inline HRESULT lock_allocation(Device&,Allocation &allocation,void **out) {
  *out=allocation.map; return *out ? S_OK : E_FAIL;
@@ -89,9 +90,10 @@ inline HRESULT upload_graphics_program(RuntimeQueue&,const RecordedDraw&,uint64_
 }
 """
 model += "template<unsigned Count>\n" + function(copy, "render_indirect") + "}\n"
+model += "namespace droidvm::adreno {\n" + copy[copy.index("class CopyBatch {"):copy.index("#ifdef DROIDVM_EXPERIMENTAL_COMPUTE",copy.index("class CopyBatch {"))] + "}\n"
 model += "\n".join(line for line in operations.splitlines()
                      if not line.startswith(("#include", "#pragma"))) + "\n"
-model += "namespace droidvm::adreno {\n" + copy[copy.index("class CopyBatch {"):copy.index("inline void APIENTRY runtime_execute")] + "}\n"
+model += "namespace droidvm::adreno {\n" + copy[copy.index("inline HRESULT execute(RuntimeQueue"):copy.index("inline void APIENTRY runtime_execute")] + "}\n"
 model_path = out / "host-operation-order.inc"
 model_path.write_text(model)
 source = here / "direct-dispatch-contract-test.cpp"

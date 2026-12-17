@@ -5,6 +5,7 @@
 #include "wddm-copy-queue.h"
 #include "adreno-compute-packet.h"
 
+#include <algorithm>
 #include <vector>
 #include <memory>
 #include <variant>
@@ -141,6 +142,7 @@ struct RuntimeQueue {
    RuntimeContext context;
    D3D12DDI_COMMAND_QUEUE_FLAGS flags;
    Allocation *command = nullptr;
+   Allocation *row_commands = nullptr;
    Allocation *compute_program = nullptr;
    Allocation *compute_completion = nullptr;
    Allocation *graphics_program = nullptr;
@@ -356,13 +358,67 @@ inline HRESULT command_allocation(RuntimeQueue &queue)
    return queue.command ? S_OK : allocate(*queue.device, native_page, native_page, nullptr, &queue.command);
 }
 
+// A 3040x1904 padded readback needs 53,312 bytes of commands. Keep the
+// ordinary 4 KiB command allocation for small submissions and lazily acquire
+// one larger buffer per queue only for runs that would otherwise stall on
+// several consecutive retirements.
+inline HRESULT row_command_allocation(RuntimeQueue &queue)
+{
+   return queue.row_commands ? S_OK :
+      allocate(*queue.device, 16 * native_page, native_page, nullptr, &queue.row_commands);
+}
+
 class CopyBatch {
 public:
    explicit CopyBatch(RuntimeQueue &queue) : queue(queue) {}
 
+   static constexpr size_t page_packets = native_page / sizeof(BufferCopyPacket);
+
    HRESULT append(const std::vector<RecordedCopy> &copies)
    {
-      for (const auto &copy : copies) {
+      return append(copies.data(), copies.size());
+   }
+
+   HRESULT append(const RecordedCopy *copies, size_t length)
+   {
+      size_t next_run = 0;
+      for (size_t i = 0; i < length;) {
+         const auto &copy = copies[i];
+         if (i >= next_run && length - i > page_packets) {
+            size_t run = 1;
+            while (run < length - i && copies[i + run].source == copy.source &&
+                   copies[i + run].destination == copy.destination)
+               ++run;
+            next_run = i + run;
+            if (run > page_packets) {
+               HRESULT status = submit();
+               if (FAILED(status))
+                  return status;
+               status = row_command_allocation(queue);
+               if (status == E_OUTOFMEMORY) {
+                  // A larger buffer is optional. Do not retry allocation for
+                  // every row under memory pressure.
+                  next_run = length;
+               } else if (FAILED(status)) {
+                  return status;
+               } else {
+                  auto &buffer = *queue.row_commands;
+                  const size_t capacity = buffer.bytes / sizeof(BufferCopyPacket);
+                  if (!capacity)
+                     return E_FAIL;
+                  while (run) {
+                     const size_t n = std::min(run, capacity);
+                     status = emit(buffer, n, copies + i);
+                     if (FAILED(status))
+                        return status;
+                     i += n;
+                     run -= n;
+                  }
+                  continue;
+               }
+            }
+         }
+         ++i;
          if (count && (count == pending.size() || pending[0]->source != copy.source ||
                        pending[0]->destination != copy.destination)) {
             const HRESULT status = submit();
@@ -378,40 +434,47 @@ public:
    {
       if (!count)
          return S_OK;
-      auto &device = *queue.device;
       HRESULT status = command_allocation(queue);
-      if (FAILED(status))
-         return status;
-      void *map = nullptr;
-      status = lock_allocation(device, *queue.command, &map);
-      if (FAILED(status))
-         return status;
-      auto *indirect = static_cast<unsigned char *>(map);
-      for (size_t i = 0; i < count; ++i)
-         std::memcpy(indirect + i * sizeof(BufferCopyPacket), pending[i]->commands.data(),
-                     sizeof(BufferCopyPacket));
-      status = unlock_allocation(device, *queue.command);
-      if (FAILED(status))
-         return status;
-      const uint32_t bytes = static_cast<uint32_t>(count * sizeof(BufferCopyPacket));
-      const auto *source = pending[0]->source;
-      const auto *destination = pending[0]->destination;
-      if (source == destination) {
-         const RenderReference refs[] = {
-            {queue.command, VIOGPU_WDDM_REFERENCE_READ},
-            {source, VIOGPU_WDDM_REFERENCE_READ | VIOGPU_WDDM_REFERENCE_WRITE},
-         };
-         status = render_references<2>(queue, refs, bytes);
-      } else {
-         const Allocation *refs[] = {queue.command, source, destination};
-         status = render_indirect(queue, refs, bytes);
-      }
+      if (SUCCEEDED(status))
+         status = emit(*queue.command, count, nullptr);
       if (SUCCEEDED(status))
          count = 0;
       return status;
    }
 
 private:
+   // A run is contiguous in one recorded list. Short batches may contain
+   // pointers from different lists and retain their original packet order.
+   HRESULT emit(Allocation &buffer, size_t n, const RecordedCopy *run)
+   {
+      if (!n || n > buffer.bytes / sizeof(BufferCopyPacket) || n > UINT32_MAX / sizeof(BufferCopyPacket))
+         return E_INVALIDARG;
+      auto &device = *queue.device;
+      void *map = nullptr;
+      HRESULT status = lock_allocation(device, buffer, &map);
+      if (FAILED(status))
+         return status;
+      auto *indirect = static_cast<unsigned char *>(map);
+      for (size_t i = 0; i < n; ++i) {
+         const auto &copy = run ? run[i] : *pending[i];
+         std::memcpy(indirect + i * sizeof(BufferCopyPacket), copy.commands.data(), sizeof(BufferCopyPacket));
+      }
+      status = unlock_allocation(device, buffer);
+      if (FAILED(status))
+         return status;
+      const uint32_t bytes = static_cast<uint32_t>(n * sizeof(BufferCopyPacket));
+      const auto &first = run ? *run : *pending[0];
+      if (first.source == first.destination) {
+         const RenderReference refs[] = {
+            {&buffer, VIOGPU_WDDM_REFERENCE_READ},
+            {first.source, VIOGPU_WDDM_REFERENCE_READ | VIOGPU_WDDM_REFERENCE_WRITE},
+         };
+         return render_references<2>(queue, refs, bytes);
+      }
+      const Allocation *refs[] = {&buffer, first.source, first.destination};
+      return render_indirect(queue, refs, bytes);
+   }
+
    RuntimeQueue &queue;
    std::array<const RecordedCopy *, native_page / sizeof(BufferCopyPacket)> pending;
    size_t count = 0;

@@ -24,7 +24,7 @@ struct Submission {
 };
 
 struct Transport {
-   std::array<uint8_t, native_page> indirect{};
+   std::vector<uint8_t> indirect = std::vector<uint8_t>(native_page);
    std::vector<Submission> submissions;
    unsigned locks = 0, unlocks = 0, renders = 0, retires = 0;
    uint32_t pending = 0;
@@ -192,6 +192,28 @@ struct Fixture {
 
 int main()
 {
+   for (const size_t rows : {size_t(1904), size_t(4682)}) {
+      Fixture f;
+      constexpr size_t capacity = 16 * native_page / sizeof(BufferCopyPacket);
+      f.transport.indirect.resize(16 * native_page);
+      Allocation large{0x80000, f.transport.indirect.size(), nullptr, 1, false, true};
+      f.queue.row_commands = &large;
+      auto list = f.list();
+      for (size_t i = 0; i < rows; ++i)
+         list.copies.push_back(f.copy(i % 1024));
+      const D3D12DDI_HCOMMANDLIST handles[]{{&list}};
+      check(execute(f.queue, 1, handles) == S_OK &&
+            f.transport.renders == (rows + capacity - 1) / capacity &&
+            f.transport.retires == f.transport.renders, "large row batch retires at capacity");
+      size_t packet = 0;
+      for (const auto &submission : f.transport.submissions)
+         for (const auto &commands : submission.packets) {
+            check(packet < rows && list.copies[packet].commands == commands,
+                  "large batch preserves packet order and every wait");
+            ++packet;
+         }
+      check(packet == rows, "all row packets submitted");
+   }
    {
       Fixture f;
       HeapStorage a{&f.device, &f.source, false}, b{&f.device, &f.destination, true};

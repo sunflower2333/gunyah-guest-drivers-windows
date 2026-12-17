@@ -92,8 +92,8 @@ HRESULT test_render(RuntimeQueue &queue, const RenderReference *refs, size_t cou
    trace.events.push_back(1);
    if (++trace.copies == trace.fail_copy)
       return E_FAIL;
-   check(bytes && bytes % sizeof(BufferCopyPacket) == 0 && bytes <= native_page, "copy batch packet bounds");
-   const auto *commands = static_cast<const uint32_t *>(queue.command->map);
+   check(bytes && bytes % sizeof(BufferCopyPacket) == 0 && bytes <= refs[0].allocation->bytes, "copy batch packet bounds");
+   const auto *commands = static_cast<const uint32_t *>(refs[0].allocation->map);
    const auto resolve = [&](uint64_t address, uint64_t length) -> unsigned char * {
       for (size_t i = 1; i < count; ++i) {
          const auto &allocation = *refs[i].allocation;
@@ -156,6 +156,27 @@ int main()
    {
       Fixture f(D3D12DDI_COMMAND_QUEUE_FLAG_3D); f.record(); f.list.flags = D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE;
       check(f.execute_list() == E_INVALIDARG && f.transport.events.empty(), "queue list mismatch rejects before submission");
+   }
+   for (bool large : {false, true}) {
+      Fixture f(D3D12DDI_COMMAND_QUEUE_FLAG_3D);
+      std::vector<uint32_t> storage(16 * native_page / 4);
+      Allocation indirect{0x80000, 16 * native_page, nullptr};
+      indirect.map = storage.data();
+      if (large)
+         f.queue.row_commands = &indirect;
+      constexpr size_t rows = 1904;
+      for (size_t i = 0; i < rows; ++i)
+         f.copy(*f.source, 4, *f.target, 256);
+      record_dispatch({&f.list}, 1, 1, 1);
+      for (size_t i = 0; i < rows; ++i)
+         f.copy(*f.target, 256, *f.final, 512);
+      f.list.closed = true;
+      const size_t batches = large ? 1 : (rows + CopyBatch::page_packets - 1) / CopyBatch::page_packets;
+      std::vector<int> expected(2 * batches + 1, 1);
+      expected[batches] = 2;
+      check(f.execute_list() == S_OK && f.transport.events == expected && f.guarded_result(),
+            "row batch and memory-pressure fallback stay on the correct side of dispatch");
+      std::printf("rows=%zu large=%d submissions_per_copy=%zu\n", rows, int(large), batches);
    }
    std::printf("PASS native DIRECT dispatch and mixed operation ordering checks=%u\n", checks);
 }

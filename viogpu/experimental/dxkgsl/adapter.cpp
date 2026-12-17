@@ -220,8 +220,8 @@ void APIENTRY destroy_queue(D3D12DDI_HDEVICE handle, D3D12DDI_HCOMMANDQUEUE queu
       if (owned->pending && SUCCEEDED(closed))
          device->submitted_work_pending = false;
       if (SUCCEEDED(closed)) {
-         for (auto *allocation : {owned->command, owned->compute_program, owned->compute_completion,
-                                  owned->graphics_program}) {
+         for (auto *allocation : {owned->command, owned->row_commands, owned->compute_program,
+                                  owned->compute_completion, owned->graphics_program}) {
             if (allocation) {
                const HRESULT freed = free_allocation(*device, *allocation);
                if (SUCCEEDED(status))
