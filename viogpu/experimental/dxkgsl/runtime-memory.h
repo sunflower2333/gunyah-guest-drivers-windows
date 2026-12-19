@@ -54,6 +54,9 @@ struct Device {
    // Bytes continuously occupied from VaStart. No alignment gap can be
    // skipped here since a later smaller request may fit in that gap.
    uint64_t packed_bytes = 0;
+   // Every heap-aligned start below this offset is occupied. Native pages
+   // can still use the alignment gaps between those starts.
+   uint64_t heap_search_bytes = 0;
    RenderTargetHeap *render_target_heaps = nullptr;
    BufferDescriptorHeap *buffer_descriptor_heaps = nullptr;
    Heap *heaps = nullptr;
@@ -190,6 +193,10 @@ inline HRESULT release_allocation_storage(Device &device, Allocation &allocation
    const uint64_t offset = allocation.address - device.domain.native.VaStart;
    if (offset < device.packed_bytes)
       device.packed_bytes = offset;
+   if (device.allocations.size() == 1)
+      device.heap_search_bytes = 0;
+   else if (offset < device.heap_search_bytes)
+      device.heap_search_bytes = offset;
    device.allocations.erase(allocation.address);
    return S_OK;
 }
@@ -213,10 +220,13 @@ inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
    const auto &domain = device.domain.native;
    if (!bytes || !alignment || (alignment & (alignment - 1)))
       return E_INVALIDARG;
-   if (domain.VaSize > UINT64_MAX - domain.VaStart || device.packed_bytes > domain.VaSize)
+   if (domain.VaSize > UINT64_MAX - domain.VaStart || device.packed_bytes > domain.VaSize ||
+       device.heap_search_bytes > domain.VaSize)
       return E_OUTOFMEMORY;
    const uint64_t end = domain.VaStart + domain.VaSize;
-   uint64_t address = domain.VaStart + device.packed_bytes;
+   bool advance_heap_search = alignment == heap_alignment;
+   uint64_t address = domain.VaStart + (advance_heap_search && device.heap_search_bytes > device.packed_bytes
+      ? device.heap_search_bytes : device.packed_bytes);
    // Packed heaps append without walking the entire map. After a release,
    // restart at the first possible hole, retaining first-fit placement.
    auto it = device.allocations.empty() || device.allocations.rbegin()->first < address
@@ -230,11 +240,18 @@ inline HRESULT allocate(Device &device, uint64_t bytes, uint64_t alignment,
          break;
       if (it == device.allocations.end())
          return E_OUTOFMEMORY;
+      // An aligned gap too short for this request may fit a smaller one.
+      if (address < limit)
+         advance_heap_search = false;
       address = it->first + it->second.bytes;
    }
    Allocation *allocation;
    try {
       allocation = &device.allocations.emplace_hint(it, address, Allocation{address, bytes, runtime_resource})->second;
+      const uint64_t offset = address - domain.VaStart;
+      // A page allocation can straddle the cursor after freeing a heap.
+      if (advance_heap_search || (offset <= device.heap_search_bytes && offset + bytes > device.heap_search_bytes))
+         device.heap_search_bytes = offset + bytes;
       if (address == domain.VaStart + device.packed_bytes) {
          device.packed_bytes += bytes;
          // A newly filled hole may connect to an existing run of heaps.

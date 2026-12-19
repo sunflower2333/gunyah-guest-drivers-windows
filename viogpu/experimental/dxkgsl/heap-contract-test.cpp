@@ -209,6 +209,29 @@ int main()
          allocate(device, heap_alignment - native_page, native_page, nullptr, &gap) == S_OK &&
          gap->address == small->address + native_page && large->address == base + 65 * heap_alignment &&
          device.packed_bytes == 66 * heap_alignment, "alignment gap remains available");
+   Allocation *prefix = nullptr;
+   check(allocate(device, native_page, native_page, nullptr, &prefix) == S_OK, "command page before aligned heaps");
+   Allocation *suffix[32]{};
+   for (unsigned i = 0; i < 32; ++i)
+      check(allocate(device, heap_alignment, heap_alignment, nullptr, &suffix[i]) == S_OK &&
+            suffix[i]->address == base + (67 + i) * heap_alignment &&
+            device.heap_search_bytes == (68 + i) * heap_alignment &&
+            device.packed_bytes == 66 * heap_alignment + native_page, "skip command page padding only for heaps");
+   check(free_allocation(device, *suffix[1]) == S_OK &&
+         device.heap_search_bytes == 68 * heap_alignment, "rewind the aligned search on release");
+   Allocation *larger = nullptr;
+   check(allocate(device, 2 * heap_alignment, heap_alignment, nullptr, &larger) == S_OK &&
+         larger->address == base + 99 * heap_alignment && device.heap_search_bytes == 68 * heap_alignment,
+         "a large heap preserves the smaller aligned hole");
+   fake.fail_page_in = true;
+   check(allocate(device, heap_alignment, heap_alignment, nullptr, &suffix[1]) == E_OUTOFMEMORY &&
+         device.heap_search_bytes == 68 * heap_alignment, "residency failure reopens the aligned hole");
+   fake.fail_page_in = false;
+   check(allocate(device, heap_alignment, heap_alignment, nullptr, &suffix[1]) == S_OK &&
+         suffix[1]->address == base + 68 * heap_alignment, "reuse the smaller aligned hole");
+   check(allocate(device, heap_alignment - native_page, native_page, nullptr, &gap) == S_OK &&
+         gap->address == prefix->address + native_page && device.packed_bytes == 101 * heap_alignment,
+         "all command page padding reusable after heap churn");
    check(allocate(device, context.native.VaSize, heap_alignment, nullptr, &gap) == E_OUTOFMEMORY,
          "no space beyond domain");
    while (!device.allocations.empty()) {
@@ -216,7 +239,7 @@ int main()
       check(status == S_OK, "reverse cleanup");
       if (FAILED(status)) break;
    }
-   check(!device.packed_bytes && fake.memory.empty() && fake.allocated == fake.released,
+   check(!device.packed_bytes && !device.heap_search_bytes && fake.memory.empty() && fake.allocated == fake.released,
          "all heap addresses and allocations reclaimed");
    std::printf("Independent heap WDK contract checks=%u failures=%u allocated=%u released=%u expected_errors=%u\n",
                checks, failures, fake.allocated, fake.released, fake.errors);

@@ -77,7 +77,7 @@
       },
       {
         "file": "runtime-graphics-shader.h",
-        "sha256": "9615d3385f66874404e1b239065570649efb051740876c2417f05182f4f622b7",
+        "sha256": "cfb843ba504f13980063298e5e4e84c90844fce8459e39c01a15a92fe238b90b",
         "allocator_r0_build_manifest_match": false
       },
       {
@@ -87,7 +87,7 @@
       },
       {
         "file": "runtime-memory.h",
-        "sha256": "5f556fb1558ec36a397a772db8a7e73c62b39c513418a421df3fcd2a58a55a3f",
+        "sha256": "8a1627669470da5dcbc7d1579de4d4bb06d027df6ee4fd49d57d5183b0bea1c2",
         "allocator_r0_build_manifest_match": false,
         "heap_only_base_sha256": "fc7f26a3f4fafdd42bff8326734027213441a39c4c6c0ddf721f5737c983393b"
       },
@@ -146,7 +146,7 @@
       },
       {
         "file": "heap-contract-test.cpp",
-        "sha256": "8a49533334843ce520049da9355ced84194b7a52ef6ec5aaf9618fee4ebf27b4",
+        "sha256": "0d9e99f8bec8e136bc98274fb277d232d2474e747cee799f0e77f0076e24a3f2",
         "allocator_r0_build_manifest_match": false
       },
       {

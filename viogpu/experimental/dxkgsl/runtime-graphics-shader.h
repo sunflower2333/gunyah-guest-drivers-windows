@@ -250,8 +250,19 @@ inline HRESULT upload_graphics_program(RuntimeQueue &queue, const RecordedDraw &
    status = lock_allocation(device, *queue.graphics_program, &map);
    if (FAILED(status))
       return status;
-   std::memcpy(map, vs.data(), vs_bytes);
-   std::memcpy(static_cast<unsigned char *>(map) + ps_offset, ps.data(), ps_bytes);
+   // The pixel stage moves only when the aligned vertex footprint changes.
+   // Preserve the other resident stage when switching one shader at a time.
+   const bool upload_vs = queue.graphics_vertex != draw.vertex;
+   const bool upload_ps = queue.graphics_pixel != draw.pixel || !queue.graphics_vertex ||
+      ((queue.graphics_vertex->machine_code.size() * sizeof(uint32_t) + 127) & ~size_t(127)) != ps_offset;
+   // A failed unlock may have modified memory already. Do not retain a cache
+   // entry for the old pair once writes can begin.
+   queue.graphics_vertex.reset();
+   queue.graphics_pixel.reset();
+   if (upload_vs)
+      std::memcpy(map, vs.data(), vs_bytes);
+   if (upload_ps)
+      std::memcpy(static_cast<unsigned char *>(map) + ps_offset, ps.data(), ps_bytes);
    status = unlock_allocation(device, *queue.graphics_program);
    if (SUCCEEDED(status)) {
       queue.graphics_vertex = draw.vertex;
