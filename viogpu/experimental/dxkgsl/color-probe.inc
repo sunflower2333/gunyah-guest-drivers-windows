@@ -16,11 +16,12 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
    const uint32_t changed_pixel = runtime.graphics_draw
       ? (runtime.bgra ? 0xff404080 : 0xff804040)
       : (runtime.bgra ? 0x80ff0020 : 0x802000ff);
+   const auto draw_case=draw_probe_case(runtime.draw_case);
    const auto in_changed_region = [&](UINT x, UINT y) {
       const bool scissored = x >= rectangle.left && x < rectangle.right && y >= rectangle.top && y < rectangle.bottom;
       // The indexed triangle includes samples on its left edge.
       const bool indexed_coverage = (2 * y + 1) * width + (2 * x + 1) * height >= 2 * width * height;
-      return scissored && (!runtime.index_stride || indexed_coverage);
+      return scissored && (!(runtime.draw_case?draw_case.lower_right:bool(runtime.index_stride)) || indexed_coverage);
    };
    auto heap_desc = [](D3D12DDI_HEAP_FLAGS flags, D3D12DDI_CPU_PAGE_PROPERTY access) {
       D3D12DDIARG_CREATEHEAP_0001 desc{};
@@ -82,14 +83,18 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
       if (SUCCEEDED(index_status) && SUCCEEDED(core.pfnMapHeap(device, index_h, &map)) && map) {
          auto *start = static_cast<unsigned char *>(map) + index_offset;
          if (runtime.index_stride == 2) {
-            const uint16_t indices[] = {2, 0, 1, 3};
-            std::memcpy(start, indices, sizeof(indices));
+            uint16_t indices[8]={2,0,1,3};
+            if(runtime.draw_case)
+               for(unsigned i=0;i<8;++i) indices[i]=static_cast<uint16_t>(draw_case.indices[i]);
+            std::memcpy(start,indices,runtime.draw_case?sizeof(indices):4*sizeof(uint16_t));
          } else {
             const uint32_t indices[] = {2, 0, 1, 3};
-            std::memcpy(start, indices, sizeof(indices));
+            if(runtime.draw_case) std::memcpy(start,draw_case.indices.data(),sizeof(draw_case.indices));
+            else std::memcpy(start, indices, sizeof(indices));
          }
          core.pfnUnmapHeap(device, index_h);
          index_address = core.pfnCheckResourceVirtualAddress(device, index_res) + index_offset;
+         runtime.draw_index_address=index_address;
       }
    }
    UINT format_support = 0;
@@ -326,12 +331,23 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
                commands.pfnIaSetTopology(command, D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                if (runtime.index_stride) {
                   const auto format = runtime.index_stride == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
-                  const D3D12DDI_INDEX_BUFFER_VIEW index{index_address, 4 * runtime.index_stride, format};
+                  const D3D12DDI_INDEX_BUFFER_VIEW index{index_address, (runtime.draw_case?8u:4u) * runtime.index_stride, format};
                   commands.pfnIASetIndexBuffer(command, &index);
-                  commands.pfnDrawIndexedInstanced(command, 3, 1, 1, 0, 0);
+                  if(runtime.draw_case)
+                     commands.pfnDrawIndexedInstanced(command,draw_case.arguments.count,draw_case.arguments.instances,
+                        draw_case.first_index,draw_case.base_vertex,draw_case.arguments.first_instance);
+                  else commands.pfnDrawIndexedInstanced(command, 3, 1, 1, 0, 0);
                } else {
-                  commands.pfnDrawInstanced(command, 3, 1, 0, 0);
+                  if(runtime.draw_case)
+                     commands.pfnDrawInstanced(command,draw_case.arguments.count,draw_case.arguments.instances,
+                        draw_case.arguments.vertex_offset,draw_case.arguments.first_instance);
+                  else commands.pfnDrawInstanced(command, 3, 1, 0, 0);
                }
+               if(runtime.draw_case)
+                  std::printf("Draw arguments case=%u count=%u instances=%u vertex_offset=%u first_instance=%u first_index=%u index_stride=%u lower_right=%u\n",
+                     runtime.draw_case,draw_case.arguments.count,draw_case.arguments.instances,
+                     draw_case.arguments.vertex_offset,draw_case.arguments.first_instance,
+                     draw_case.first_index,draw_case.index_stride,draw_case.lower_right);
                const bool success = finish();
                core.pfnDestroyPipelineState(device, desc.hDrvPipelineState);
                return success;
@@ -374,6 +390,7 @@ bool clear_and_read(Runtime &runtime, D3D12DDI_HDEVICE device, const D3D12DDI_DE
    }
    const unsigned batches = runtime.graphics_draw ? 3 : 4;
    const bool pass = full && partial && padding &&
+                     (!runtime.draw_case || runtime.draw_packets_observed==1) &&
                      (!runtime.inspect_image_padding || (image_padding && source_pixels)) &&
                      physical.rendered == batches && physical.retired == batches;
    std::printf("Color metadata format=0x%x sample_levels=%u KMT_allocation=%u DXGI_format=%u\n",

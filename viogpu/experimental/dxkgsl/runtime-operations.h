@@ -93,11 +93,12 @@ public:
          return status;
       auto &device = *queue.device;
       std::array<uint32_t, native_page / sizeof(uint32_t)> packet;
-      const size_t count = encode_triangle(packet.data(), packet.size(), device.gpu_id, device.chip_id,
+      const size_t count = encode_draw(packet.data(), packet.size(), device.gpu_id, device.chip_id,
          device.gmem_bytes, draw.destination->address, draw.pitch, draw.format == DXGI_FORMAT_B8G8R8A8_UNORM,
          draw.rect.data(), draw.viewport.data(), &draw.raster,
          queue.graphics_program->address, &draw.vertex->registers, ps_address, &draw.pixel->registers,
-         queue.graphics_program->address + graphics_completion_offset, draw.index_allocation ? &draw.index : nullptr);
+         queue.graphics_program->address + graphics_completion_offset, draw.index_allocation ? &draw.index : nullptr,
+         &draw.arguments);
       return append(packet.data(), count, {draw.destination, VIOGPU_WDDM_REFERENCE_WRITE},
                     {queue.graphics_program, VIOGPU_WDDM_REFERENCE_READ | VIOGPU_WDDM_REFERENCE_WRITE},
                     {draw.index_allocation, VIOGPU_WDDM_REFERENCE_READ});

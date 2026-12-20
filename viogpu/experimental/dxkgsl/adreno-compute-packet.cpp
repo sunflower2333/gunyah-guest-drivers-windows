@@ -252,13 +252,20 @@ size_t encode_color_clear(uint32_t *output, size_t capacity, uint32_t gpu_id,
    return stream.words;
 }
 
-size_t encode_triangle(uint32_t *output, size_t capacity, uint32_t gpu_id, uint64_t chip_id,
+size_t encode_draw(uint32_t *output, size_t capacity, uint32_t gpu_id, uint64_t chip_id,
                        uint32_t gmem_bytes, uint64_t target, uint32_t pitch, bool bgra,
                        const uint32_t rect[4], const float viewport[6], const GraphicsRasterState *raster,
                        uint64_t vertex_code, const GraphicsShaderState *vertex,
                        uint64_t pixel_code, const GraphicsShaderState *pixel, uint64_t completion,
-                       const GraphicsDrawIndex *index)
+                       const GraphicsDrawIndex *index, const GraphicsDrawArguments *draw)
 {
+   if (!output || !rect || !viewport || !raster || !vertex || !pixel || !draw ||
+       !draw->count || !draw->instances ||
+       (index && (!index->address || (index->stride != 2 && index->stride != 4) ||
+          index->address % index->stride || index->first > index->entries ||
+          draw->count > index->entries - index->first ||
+          uint64_t(index->entries) * index->stride > UINT64_MAX - index->address)))
+      return 0;
    const struct fd_dev_id gpu{gpu_id, chip_id};
    const struct fd_dev_info info = fd_dev_info(&gpu);
    if (info.chip != A8XX || !info.num_ccu || !target || (target & 63) ||
@@ -360,7 +367,8 @@ size_t encode_triangle(uint32_t *output, size_t capacity, uint32_t gpu_id, uint6
       PC_VS_INPUT_CNTL(A8XX, .sideband_cnt = uint32_t(vertex->vertex_id != unused)),
       A6XX_VFD_CNTL_0(), A6XX_VFD_CNTL_1(.regid4vtx = vertex->vertex_id, .regid4inst = unused,
                                         .regid4primid = unused, .regid4viewid = unused),
-      A6XX_VFD_CNTL_6(), A6XX_VFD_INDEX_OFFSET(), A6XX_VFD_INSTANCE_START_OFFSET(),
+      A6XX_VFD_CNTL_6(), A6XX_VFD_INDEX_OFFSET(draw->vertex_offset),
+      A6XX_VFD_INSTANCE_START_OFFSET(draw->first_instance),
       A6XX_SP_VS_OUTPUT_REG(0, .a_regid = vertex->position_or_color, .a_compmask = 0xf),
       A6XX_SP_VS_VPC_DEST_REG(0), A6XX_SP_VS_OUTPUT_CNTL(.out = 1),
       VPC_VS_CNTL(A8XX, .stride_in_vpc = 4, .positionloc = 0, .psizeloc = 0xff),
@@ -452,9 +460,10 @@ size_t encode_triangle(uint32_t *output, size_t capacity, uint32_t gpu_id, uint6
    const bool drawn = index ? stream.packet(CP_DRAW_INDX_OFFSET,
       {triangle | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_DMA) |
          CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(index->stride == 2 ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT),
-       1, 3, index->first, uint32_t(index->address), uint32_t(index->address >> 32), index->entries})
+       draw->instances, draw->count, index->first, uint32_t(index->address),
+       uint32_t(index->address >> 32), index->entries})
       : stream.packet(CP_DRAW_INDX_OFFSET,
-         {triangle | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX), 1, 3});
+         {triangle | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX), draw->instances, draw->count});
    if (!drawn || !stream.packet(CP_EVENT_WRITE, {CP_EVENT_WRITE7_0_EVENT(RB_DONE_TS) |
           CP_EVENT_WRITE7_0_WRITE_SRC(EV_WRITE_USER_32B) | CP_EVENT_WRITE7_0_WRITE_ENABLED,
           done_low, done_high, 1}) ||

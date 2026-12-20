@@ -37,6 +37,17 @@ struct GraphicsDrawIndex {
    uint32_t entries;
 };
 
+/* VFD adds vertex_offset to an auto-generated vertex ID or a fetched index.
+ * Indexed draws preserve a signed BaseVertexLocation as its two's complement
+ * bits. first_instance is the VFD start-instance offset, independent of
+ * index.first. The admitted shader subset still excludes SV_InstanceID. */
+struct GraphicsDrawArguments {
+   uint32_t count;
+   uint32_t instances;
+   uint32_t vertex_offset;
+   uint32_t first_instance;
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -50,12 +61,13 @@ size_t encode_compute_probe(uint32_t *output, size_t capacity,
 size_t encode_color_clear(uint32_t *output, size_t capacity, uint32_t gpu_id,
                           uint64_t chip_id, uint32_t gmem_bytes, uint64_t address,
                           uint32_t pitch, bool bgra, const uint32_t rect[4], const uint32_t color[4]);
-size_t encode_triangle(uint32_t *output, size_t capacity, uint32_t gpu_id, uint64_t chip_id,
+size_t encode_draw(uint32_t *output, size_t capacity, uint32_t gpu_id, uint64_t chip_id,
                        uint32_t gmem_bytes, uint64_t target, uint32_t pitch, bool bgra,
                        const uint32_t rect[4], const float viewport[6], const struct GraphicsRasterState *raster,
                        uint64_t vertex_code, const struct GraphicsShaderState *vertex,
                        uint64_t pixel_code, const struct GraphicsShaderState *pixel,
-                       uint64_t completion, const struct GraphicsDrawIndex *index);
+                       uint64_t completion, const struct GraphicsDrawIndex *index,
+                       const struct GraphicsDrawArguments *draw);
 
 size_t compile_compute_probe(uint32_t gpu_id, uint64_t chip_id, uint64_t output_address,
                              uint64_t shader_address, uint64_t completion_address,

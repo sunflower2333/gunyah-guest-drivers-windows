@@ -8,6 +8,7 @@
 #include <cstring>
 #include <map>
 #include <vector>
+#include "draw-probe-cases.h"
 
 #ifdef DROIDVM_EXPERIMENTAL_COMPUTE
 #include "shader-probe-dxbc-tokens.h"
@@ -67,6 +68,9 @@ struct Runtime {
    bool color_clear = false;
    bool graphics_shader = false;
    bool graphics_draw = false;
+   unsigned draw_case = 0;
+   uint64_t draw_index_address = 0;
+   unsigned draw_packets_observed = 0;
    unsigned index_stride = 0;
    bool residency = false;
    bool bgra = false;
@@ -96,6 +100,8 @@ struct Probe {
    bool color_clear = false;
    bool graphics_shader = false;
    bool graphics_draw = false;
+   unsigned draw_case = 0;
+   uint64_t draw_index_address = 0;
    unsigned index_stride = 0;
    bool residency = false;
    bool bgra = false;
@@ -429,20 +435,39 @@ HRESULT CALLBACK render(HANDLE handle, D3DDDICB_RENDER *request)
       std::memcpy(&packet, command, sizeof(packet));
       indirect_bytes = packet.command.size;
    }
+   if(runtime.draw_case && queue->rendered==2 && (!indirect_bytes || indirect_bytes>4096))
+      return E_INVALIDARG;
    if (runtime.graphics_draw && queue->rendered == 2 && indirect_bytes && indirect_bytes <= 4096) {
       D3DDDICB_LOCK2 indirect{request->pNewAllocationList[0].hAllocation};
       if (SUCCEEDED(lock(handle, &indirect))) {
          if (indirect.pData) {
+            if(runtime.draw_case) {
+               const bool match=draw_probe_packet_matches(static_cast<const uint32_t*>(indirect.pData),
+                  indirect_bytes/4,runtime.draw_case,runtime.draw_index_address);
+               std::printf("Draw argument stream case=%u match=%u\n",runtime.draw_case,match);
+               if(match) ++runtime.draw_packets_observed;
+               if(!match) {
+                  const D3DDDICB_UNLOCK2 release{indirect.hAllocation};
+                  unlock(handle,&release);
+                  return E_INVALIDARG;
+               }
+            }
             std::printf("draw_pm4");
             const auto *words = static_cast<const uint32_t *>(indirect.pData);
             for (unsigned i = 0; i < indirect_bytes / sizeof(uint32_t); ++i)
                std::printf(" %08x", words[i]);
             std::printf("\n");
          }
+         if(runtime.draw_case && !indirect.pData) {
+            const D3DDDICB_UNLOCK2 release{indirect.hAllocation}; unlock(handle,&release);
+            return E_FAIL;
+         }
          const D3DDDICB_UNLOCK2 release{indirect.hAllocation};
          const HRESULT unlocked = unlock(handle, &release);
          if (FAILED(unlocked))
             return unlocked;
+      } else if(runtime.draw_case) {
+         return E_FAIL;
       }
    }
    const HRESULT status = kmt_status(runtime.device.adapter.runtime->dispatch.Render(&call));
@@ -1249,6 +1274,7 @@ bool test_adapter(const tu_wddm_adapter_info *identity, void *opaque)
    runtime.color_clear = probe.color_clear;
    runtime.graphics_shader = probe.graphics_shader;
    runtime.graphics_draw = probe.graphics_draw;
+   runtime.draw_case = probe.draw_case;
    runtime.index_stride = probe.index_stride;
    runtime.residency = probe.residency;
    runtime.bgra = probe.bgra;
@@ -1322,6 +1348,11 @@ int main(int argc, char **argv)
          probe.color_clear = true;
       else if (!std::strcmp(argv[i], "--graphics-shader"))
          probe.graphics_shader = true;
+      else if (!std::strcmp(argv[i], "--graphics-arguments")) {
+         probe.graphics_draw=true;
+         probe.draw_case=1;
+         repetitions=6;
+      }
       else if (!std::strcmp(argv[i], "--graphics-draw"))
          probe.graphics_draw = true;
       else if (!std::strcmp(argv[i], "--graphics-residency")) {
@@ -1351,6 +1382,10 @@ int main(int argc, char **argv)
          return 2;
       }
    }
+   if(probe.draw_case && argc!=2) {
+      std::fputs("--graphics-arguments must be the sole option\n",stderr);
+      FreeLibrary(module);return 2;
+   }
    if (probe.inspect_image_padding && ((!probe.color_clear && !probe.graphics_draw) ||
                                        probe.graphics_shader || probe.heap_only)) {
       std::fputs("Image padding inspection requires a color clear or draw\n", stderr);
@@ -1372,10 +1407,15 @@ int main(int argc, char **argv)
    const bool initialized = tu_wddm_runtime_init(&kernel);
    bool pass = initialized;
    for (unsigned i = 0; pass && i < repetitions; ++i) {
+      if(probe.draw_case) {
+         probe.draw_case=i+1;
+         probe.index_stride=draw_probe_case(probe.draw_case).index_stride;
+         std::printf("Draw arguments begin case=%u\n",probe.draw_case);
+      }
       probe.adapters = 0;
       pass = tu_wddm_runtime_foreach_adapter(&kernel, test_adapter, &probe) && probe.adapters > 0;
       if (repetitions > 1)
-         std::printf("Packed color iteration=%u pass=%u\n", i + 1, static_cast<unsigned>(pass));
+         std::printf("Graphics/color iteration=%u pass=%u\n", i + 1, static_cast<unsigned>(pass));
    }
    if (initialized)
       tu_wddm_runtime_finish(&kernel);

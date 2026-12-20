@@ -16,17 +16,17 @@
       },
       {
         "file": "adreno-compute-packet.cpp",
-        "sha256": "dd784e3aaee39d5cfa431aae9268d8bdfe6f45bf8f1536ec4a4614e785200f36",
+        "sha256": "dbbabfc838bcf194f42587701e52fa11418d20632c365200e4ac794f922edd5c",
         "allocator_r0_build_manifest_match": false
       },
       {
         "file": "adreno-compute-packet.h",
-        "sha256": "c5624b8af1bc8034f480d34edbb8c3d4cd4af6e607f3de51936371ad5b212d99",
+        "sha256": "3d6ab00ed25ad1ed0ab10a3cad89ea3d621f2bfefc8ac45cd956240a54e0c754",
         "allocator_r0_build_manifest_match": false
       },
       {
         "file": "color-probe.inc",
-        "sha256": "886918a99b8c7acbbd583e0f04e3d61cab2d9899daa018ca90c90c7020a39272",
+        "sha256": "78c929f086893ef142f213751854002762e0d46e100684889f95e320cb7b5eb1",
         "allocator_r0_build_manifest_match": false
       },
       {
@@ -71,13 +71,13 @@
       },
       {
         "file": "runtime-copy.h",
-        "sha256": "c53c1cf23f7d789a0f8c7f3da9fb5279ad6a39d8a6b86407d45b0fb1f83734ac",
+        "sha256": "5dff2e4909445d105973eaac045ada617781802fbe41354d0bb15cef69ffd120",
         "allocator_r0_build_manifest_match": false,
         "heap_only_base_sha256": "839c0e045f89b16e14579fc571783c4a59274fc9f0f6f470c333d8c9eea6dbce"
       },
       {
         "file": "runtime-graphics-shader.h",
-        "sha256": "cfb843ba504f13980063298e5e4e84c90844fce8459e39c01a15a92fe238b90b",
+        "sha256": "efc184b1bcdc3b7e88c1c3bd72476757193b5d42654d5916377b9cd7e130a183",
         "allocator_r0_build_manifest_match": false
       },
       {
@@ -93,12 +93,12 @@
       },
       {
         "file": "runtime-operations.h",
-        "sha256": "f81b5b25d315834893963794bfb8820d7c68637dcccf723820216d53d740971f",
+        "sha256": "a634995edcfda7462ae10db33b920258e15a577f0841f382f70a4f4983f20276",
         "allocator_r0_build_manifest_match": false
       },
       {
         "file": "runtime-queue-probe.cpp",
-        "sha256": "da218f925fd5b75fff9336dd1ae0cedb95feb03836a94626f479ccc4f38d8ecb",
+        "sha256": "eb13869edd04b5ed1106adf4b7da2a4a386934b59dbeb5dfb6f766513093c3d1",
         "allocator_r0_build_manifest_match": false,
         "heap_only_base_sha256": "865aef038db4f5db1d6aaec80f3f9601adb781b88e6b7c82d1bed43fea6a26b1"
       },
@@ -202,12 +202,37 @@
       {
         "file": "build-host-operation-checks.py",
         "allocator_r0_build_manifest_match": false,
-        "sha256": "44ccf4ac1004a9941184c5b52140f0b97d20d5aad81d3f5dc17e9666d58ba02c"
+        "sha256": "03e171036533f384382a2da41d7dc910ffa40d8a11d98cdf790f1990598142bb"
       },
       {
         "file": "direct-dispatch-contract-test.cpp",
         "allocator_r0_build_manifest_match": false,
         "sha256": "bda158f96ce01848e3bb70a37c9c91b07486f30cff061206c8057ac0f4111046"
+      },
+      {
+        "file": "build-host-draw-checks.py",
+        "allocator_r0_build_manifest_match": false,
+        "sha256": "39eec7f7a1c89409bafb2cca42c46ff4ff5dd7f615d9672d1d86e4ee9b43c2d1"
+      },
+      {
+        "file": "draw-contract-test.cpp",
+        "allocator_r0_build_manifest_match": false,
+        "sha256": "f96bb4970ca752cd816e9a7427b202d82ba73afc474c8717b9840c7f4b2932ea"
+      },
+      {
+        "file": "build-compute-candidate.py",
+        "allocator_r0_build_manifest_match": false,
+        "sha256": "470e0318fa21be6932062236eb8b36d39b6caccaf2d0a11bdc01803a37dbb68f"
+      },
+      {
+        "file": "draw-probe-cases.h",
+        "allocator_r0_build_manifest_match": false,
+        "sha256": "e7dfe248fd3fa5baa6ef2abdce13b8d31e6c85ce4ed7d3299d6f325900e6b054"
+      },
+      {
+        "file": "draw-probe-contract-test.cpp",
+        "allocator_r0_build_manifest_match": false,
+        "sha256": "c555567e4fcb94aad6cc8e80e8c93a3e2aa9f8afc8cedd37cc3ad9310367c22f"
       }
     ]
   },

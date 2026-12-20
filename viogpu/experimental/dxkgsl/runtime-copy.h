@@ -135,6 +135,7 @@ struct RecordedDraw {
    std::shared_ptr<const GraphicsShader> pixel;
    const Allocation *index_allocation = nullptr;
    GraphicsDrawIndex index{};
+   GraphicsDrawArguments arguments{};
 };
 
 struct RuntimeQueue {

@@ -152,7 +152,7 @@ inline void APIENTRY set_index_buffer(D3D12DDI_HCOMMANDLIST handle, const D3D12D
       list->index = view ? *view : D3D12DDI_INDEX_BUFFER_VIEW{};
 }
 
-inline void record_triangle(D3D12DDI_HCOMMANDLIST handle, UINT vertices, UINT instances,
+inline void record_graphics_draw(D3D12DDI_HCOMMANDLIST handle, UINT vertices, UINT instances,
                             UINT first, INT base_vertex, UINT start_instance, bool indexed)
 {
    auto *list = static_cast<RuntimeList *>(handle.pDrvPrivate);
@@ -163,7 +163,6 @@ inline void record_triangle(D3D12DDI_HCOMMANDLIST handle, UINT vertices, UINT in
    if (list->closed || list->flags != D3D12DDI_COMMAND_QUEUE_FLAG_3D ||
        !pipeline || !pipeline->vertex || pipeline->root != list->graphics_root || !target ||
        pipeline->color_format != target->format ||
-       vertices != 3 || instances != 1 || (!indexed && first) || base_vertex || start_instance ||
        list->topology != D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST) {
       list_error(*list, DXGI_ERROR_UNSUPPORTED);
       return;
@@ -181,6 +180,8 @@ inline void record_triangle(D3D12DDI_HCOMMANDLIST handle, UINT vertices, UINT in
    RecordedDraw draw{list->copies.size(), target->heap->allocation, target->pitch, target->format, rect,
       {vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth},
       pipeline->raster, pipeline->vertex, pipeline->pixel};
+   draw.arguments = {vertices, instances, indexed ? static_cast<uint32_t>(base_vertex) : first,
+                     start_instance};
    if (indexed) {
       const auto &view = list->index;
       const auto stride = view.Format == DXGI_FORMAT_R16_UINT ? 2u : view.Format == DXGI_FORMAT_R32_UINT ? 4u : 0u;
@@ -216,13 +217,13 @@ inline void record_triangle(D3D12DDI_HCOMMANDLIST handle, UINT vertices, UINT in
 inline void APIENTRY record_draw(D3D12DDI_HCOMMANDLIST handle, UINT vertices, UINT instances,
                                  UINT start_vertex, UINT start_instance)
 {
-   record_triangle(handle, vertices, instances, start_vertex, 0, start_instance, false);
+   record_graphics_draw(handle, vertices, instances, start_vertex, 0, start_instance, false);
 }
 
 inline void APIENTRY record_indexed_draw(D3D12DDI_HCOMMANDLIST handle, UINT indices, UINT instances,
                                          UINT first_index, INT base_vertex, UINT start_instance)
 {
-   record_triangle(handle, indices, instances, first_index, base_vertex, start_instance, true);
+   record_graphics_draw(handle, indices, instances, first_index, base_vertex, start_instance, true);
 }
 
 constexpr size_t graphics_completion_offset = native_page - 8;

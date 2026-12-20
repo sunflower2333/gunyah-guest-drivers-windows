@@ -84,7 +84,7 @@ inline HRESULT render_references(RuntimeQueue &queue,const RenderReference*refs,
  return test_render(queue,refs,Count,bytes);
 }
 template<class... T> size_t encode_color_clear(uint32_t*,size_t,T...) { return 0; }
-template<class... T> size_t encode_triangle(uint32_t*,size_t,T...) { return 0; }
+template<class... T> size_t encode_draw(uint32_t*,size_t,T...) { return 0; }
 inline HRESULT upload_graphics_program(RuntimeQueue&,const RecordedDraw&,uint64_t&) {
  return DXGI_ERROR_UNSUPPORTED;
 }

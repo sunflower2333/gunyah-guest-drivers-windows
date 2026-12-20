@@ -122,3 +122,6 @@ destroyed and overwrote the parent and intermediate alias slots before
 recording, copied 1,536 bytes in one retired submission, checked all 512 KiB
 of source and destination backing including guards, and released all three
 allocations. The build also produces a CPU-only alias contract fixture.
+
+The experimental native draw path snapshots general draw counts and offsets.
+See [DRAWS.md](DRAWS.md) for its binding limits and host contract command.
