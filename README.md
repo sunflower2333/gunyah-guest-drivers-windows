@@ -58,6 +58,12 @@ Legend:
 | viocrypt | ❌ | not ported |
 | pciserial | ❌ | not ported |
 
+The [OpenGL provider component](viogpu/opengl/README.md) stages the Windows
+ICD with Freedreno as the default in dual-provider packages. You can select
+Zink in the adapter's registry key. Staging requires a compatible Native
+Context WDDM kernel driver and Mesa backend DLLs. The existing display-only
+`viogpudo` package remains unchanged.
+
 
 ---
 
